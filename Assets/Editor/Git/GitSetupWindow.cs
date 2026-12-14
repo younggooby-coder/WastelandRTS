@@ -126,8 +126,10 @@ namespace Wasteland.EditorTools
                     log.AppendLine("Done. From now on use RTS > Save to GitHub and RTS > Get Latest from GitHub.");
                     Debug.Log("[RTS] Project connected to " + url);
                 }
-                else if (push.output.Contains("not found") || push.output.Contains("Repository not found"))
-                    log.AppendLine("GitHub says that repository doesn't exist (or you can't reach it). Create it first, then click Set up and push again.");
+                else if (push.output.Contains("not found"))
+                    log.AppendLine("GitHub says that repository doesn't exist (or this account can't reach it). Check the address matches the repository you created, then click Set up and push again.");
+                else
+                    log.AppendLine("The push didn't go through; the reason is in the git output above. Your work is committed locally, so nothing is lost.");
             }
             finally
             {

@@ -95,8 +95,10 @@ namespace Wasteland.EditorTools
                 if (!Pull(log)) return;
 
                 EditorUtility.DisplayProgressBar("GitHub", "Pushing to GitHub...", 0.8f);
-                var push = GitRunner.Run("push");
-                GitRunner.Append(log, "git push", push);
+                // The first push sets the branch's upstream; after that a plain push is enough.
+                string pushArgs = HasUpstream() ? "push" : "push -u origin main";
+                var push = GitRunner.Run(pushArgs, 600000);
+                GitRunner.Append(log, "git " + pushArgs, push);
                 if (push.Ok)
                 {
                     log.AppendLine("Saved and pushed to GitHub.");
@@ -153,9 +155,17 @@ namespace Wasteland.EditorTools
         static bool Pull(StringBuilder log)
         {
             EditorUtility.DisplayProgressBar("GitHub", "Getting teammates' changes...", 0.5f);
-            var pull = GitRunner.Run("pull --no-rebase --no-edit");
-            GitRunner.Append(log, "git pull", pull);
+            string pullArgs = HasUpstream() ? "pull --no-rebase --no-edit" : "pull origin main --no-rebase --no-edit --allow-unrelated-histories";
+            var pull = GitRunner.Run(pullArgs, 600000);
+            GitRunner.Append(log, "git " + pullArgs, pull);
             if (pull.Ok) return true;
+
+            // A brand-new, empty GitHub repository has nothing to pull yet; that's fine, go on and push.
+            if (pull.output.Contains("couldn't find remote ref"))
+            {
+                log.AppendLine("GitHub has nothing yet; this push will be the first.\n");
+                return true;
+            }
 
             var conflicts = GitRunner.Run("diff --name-only --diff-filter=U");
             if (!string.IsNullOrWhiteSpace(conflicts.output))
@@ -168,6 +178,8 @@ namespace Wasteland.EditorTools
             }
             return false;
         }
+
+        static bool HasUpstream() => GitRunner.Run("rev-parse --abbrev-ref --symbolic-full-name @{u}").Ok;
 
         void AbortMerge()
         {
