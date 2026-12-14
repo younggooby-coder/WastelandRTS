@@ -1,0 +1,110 @@
+using UnityEngine;
+using Wasteland.Sim;
+
+namespace Wasteland
+{
+    /// <summary>
+    /// Builds the Phase 0 sandbox when you press Play: the simulation driver, the wasteland map,
+    /// both players' units, the camera, selection and the debug panel. Nothing needs setting up by hand.
+    /// </summary>
+    public class GameBootstrap : MonoBehaviour
+    {
+        [Tooltip("Map seed. 0 = a different map every time you press Play.")]
+        public int seed = 0;
+
+        [Range(64, 256)] public int mapTiles = 128;
+        [Range(1, 60)] public int unitsPerPlayer = 12;
+
+        SimDriver driver;
+        RtsCamera rtsCamera;
+
+        void Awake()
+        {
+            Application.targetFrameRate = 120;
+
+            driver = gameObject.AddComponent<SimDriver>();
+            var worldView = gameObject.AddComponent<WorldView>();
+            worldView.driver = driver;
+
+            var cam = SetupCamera();
+            SetupAtmosphere(cam);
+
+            var selection = gameObject.AddComponent<SelectionController>();
+            selection.driver = driver;
+            selection.worldView = worldView;
+            selection.cam = cam;
+
+            var hud = gameObject.AddComponent<DebugHUD>();
+            hud.driver = driver;
+            hud.selection = selection;
+            hud.bootstrap = this;
+
+            driver.WorldChanged += OnWorldChanged;
+            StartNewMatch(seed);
+        }
+
+        public void StartNewMatch(int matchSeed)
+        {
+            if (matchSeed == 0) matchSeed = Random.Range(1, 1000000);
+            var setup = MatchSetup.Sandbox(matchSeed);
+            setup.MapWidth = mapTiles;
+            setup.MapHeight = mapTiles;
+            setup.UnitsPerPlayer = unitsPerPlayer;
+            driver.StartMatch(setup);
+        }
+
+        void OnWorldChanged(SimWorld world)
+        {
+            var map = world.Map;
+            rtsCamera.boundsMin = Vector2.zero;
+            rtsCamera.boundsMax = new Vector2(map.WorldWidth.ToFloat(), map.WorldHeight.ToFloat());
+            rtsCamera.home = Visuals.ToWorld(map.StartPositions[Mathf.Clamp(driver.LocalPlayer, 0, map.StartPositions.Count - 1)]);
+            rtsCamera.LookAt(rtsCamera.home);
+        }
+
+        Camera SetupCamera()
+        {
+            var cam = Camera.main;
+            if (cam == null)
+            {
+                var go = new GameObject("Main Camera") { tag = "MainCamera" };
+                cam = go.AddComponent<Camera>();
+            }
+            cam.fieldOfView = 40f;
+            cam.nearClipPlane = 0.5f;
+            cam.farClipPlane = 600f;
+            rtsCamera = cam.GetComponent<RtsCamera>();
+            if (rtsCamera == null) rtsCamera = cam.gameObject.AddComponent<RtsCamera>();
+            return cam;
+        }
+
+        /// <summary>Dusty, low-sun fallout light. Placeholder until there's real art direction.</summary>
+        static void SetupAtmosphere(Camera cam)
+        {
+            var haze = new Color(0.63f, 0.56f, 0.45f);
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = haze;
+
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.Linear;
+            RenderSettings.fogColor = haze;
+            RenderSettings.fogStartDistance = 90f;
+            RenderSettings.fogEndDistance = 320f;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.45f, 0.42f, 0.38f);
+
+            Light sun = null;
+            foreach (var light in FindObjectsByType<Light>(FindObjectsSortMode.None))
+                if (light.type == LightType.Directional) { sun = light; break; }
+            if (sun == null)
+            {
+                sun = new GameObject("Sun").AddComponent<Light>();
+                sun.type = LightType.Directional;
+            }
+            sun.color = new Color(1f, 0.86f, 0.68f);
+            sun.intensity = 1.25f;
+            sun.shadows = LightShadows.Soft;
+            sun.transform.rotation = Quaternion.Euler(38f, -35f, 0f);
+        }
+    }
+}
