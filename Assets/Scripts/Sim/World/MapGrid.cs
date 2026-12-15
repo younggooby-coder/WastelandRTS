@@ -55,6 +55,18 @@ namespace Wasteland.Sim
             return IsBlocked(tx, ty);
         }
 
+        /// <summary>
+        /// Whether a unit may step from tile (x, y) in neighbour direction d (FlowField.DX/DY order).
+        /// Diagonal steps need both side tiles open, so nobody slips between two corners.
+        /// </summary>
+        public bool CanStep(int x, int y, int d)
+        {
+            int dx = FlowField.DX[d], dy = FlowField.DY[d];
+            if (IsBlocked(x + dx, y + dy)) return false;
+            if (d >= 4 && (IsBlocked(x + dx, y) || IsBlocked(x, y + dy))) return false;
+            return true;
+        }
+
         public void WorldToTile(FixVec2 world, out int tx, out int ty)
         {
             tx = (world.X / TileSize).FloorToInt();

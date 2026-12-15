@@ -13,7 +13,7 @@ namespace Wasteland.Sim
     /// </summary>
     public sealed class Replay
     {
-        public const string Header = "WASTELAND-REPLAY 1";
+        public const string Header = "WASTELAND-REPLAY 2";
 
         public MatchSetup Setup;
         public int EndTick;
@@ -104,6 +104,7 @@ namespace Wasteland.Sim
             sb.AppendLine("seed " + Setup.Seed.ToString(inv));
             sb.AppendLine("map " + Setup.MapWidth.ToString(inv) + " " + Setup.MapHeight.ToString(inv));
             sb.AppendLine("units " + Setup.UnitsPerPlayer.ToString(inv));
+            sb.AppendLine("scenario " + ((int)Setup.Scenario).ToString(inv));
             sb.AppendLine("ticks " + EndTick.ToString(inv));
             foreach (var kv in Checkpoints) sb.AppendLine("hash " + kv.Key.ToString(inv) + " " + kv.Value.ToString("X16", inv));
             foreach (var c in Commands) sb.AppendLine("cmd " + c.Serialize());
@@ -115,7 +116,9 @@ namespace Wasteland.Sim
             var inv = CultureInfo.InvariantCulture;
             var reader = new StringReader(text);
             string line = reader.ReadLine();
-            if (line == null || line.Trim() != Header) throw new FormatException("Not a Wasteland replay file.");
+            if (line == null || !line.Trim().StartsWith("WASTELAND-REPLAY")) throw new FormatException("Not a Wasteland replay file.");
+            if (line.Trim() != Header)
+                throw new FormatException("This replay was saved by an older version of the game (" + line.Trim() + "). Movement rules have changed since, so it can't be played back.");
 
             var replay = new Replay();
             while ((line = reader.ReadLine()) != null)
@@ -135,6 +138,7 @@ namespace Wasteland.Sim
                         replay.Setup.MapHeight = int.Parse(parts[1], inv);
                         break;
                     case "units": replay.Setup.UnitsPerPlayer = int.Parse(parts[0], inv); break;
+                    case "scenario": replay.Setup.Scenario = (Scenario)int.Parse(parts[0], inv); break;
                     case "ticks": replay.EndTick = int.Parse(parts[0], inv); break;
                     case "hash":
                         replay.Checkpoints[int.Parse(parts[0], inv)] = ulong.Parse(parts[1], NumberStyles.HexNumber, inv);

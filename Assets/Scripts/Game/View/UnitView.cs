@@ -13,6 +13,7 @@ namespace Wasteland
 
         SimDriver driver;
         GameObject selectionRing;
+        GameObject engagedRing;
         Transform body;
 
         public static UnitView Create(SimUnit unit, SimDriver driver, Transform parent)
@@ -64,6 +65,11 @@ namespace Wasteland
             selectionRing = Visuals.Shape(PrimitiveType.Cylinder, transform, "Selection ring", new Vector3(0f, 0.03f, 0f),
                 new Vector3(ring, 0.01f, ring), new Color(0.45f, 0.95f, 0.4f));
             selectionRing.SetActive(false);
+
+            // Red ring while holding on attack-move because an enemy is in range (Phase 3 makes them fire).
+            engagedRing = Visuals.Shape(PrimitiveType.Cylinder, transform, "Engaged ring", new Vector3(0f, 0.02f, 0f),
+                new Vector3(ring + 0.5f, 0.01f, ring + 0.5f), new Color(0.95f, 0.3f, 0.25f));
+            engagedRing.SetActive(false);
         }
 
         public void SetSelected(bool selected) => selectionRing.SetActive(selected);
@@ -81,6 +87,7 @@ namespace Wasteland
             Vector3 to = Visuals.ToWorld(Unit.Position);
             transform.position = Vector3.Lerp(from, to, driver.Alpha);
             body.rotation = Quaternion.RotateTowards(body.rotation, Facing(), 540f * Time.deltaTime);
+            if (engagedRing.activeSelf != Unit.Engaged) engagedRing.SetActive(Unit.Engaged);
         }
 
         Quaternion Facing()

@@ -7,8 +7,8 @@ using Wasteland.Sim;
 namespace Wasteland
 {
     /// <summary>
-    /// Phase 0 developer panel: tick, state hash and timing, pause and speed, and the determinism tools
-    /// (verify the current match by re-simulating it, save a replay, play the last replay back).
+    /// Developer panel: tick, state hash and timing, pause and speed, pathfinding stats, control groups,
+    /// the determinism tools, and the live Phase 1 gate (200 units cross the city, with the lowest fps seen).
     /// P pauses, period steps one tick while paused, +/- change speed, F1 hides the panel.
     /// </summary>
     public class DebugHUD : MonoBehaviour
@@ -17,7 +17,7 @@ namespace Wasteland
         public SelectionController selection;
         public GameBootstrap bootstrap;
 
-        static Rect panel = new Rect(10f, 10f, 340f, 470f);
+        static Rect panel = new Rect(10f, 10f, 360f, 560f);
         static bool visible = true;
 
         string status = "";
@@ -25,16 +25,35 @@ namespace Wasteland
         int frames;
         GUIStyle label, header, small;
 
+        // Live crossing test tracking.
+        bool crossingRunning;
+        int crossingStartTick;
+        float crossingLowestFps;
+
         /// <summary>True if a screen point (Input System coordinates, y up) is over the panel.</summary>
         public static bool ContainsScreenPoint(Vector2 p) => visible && panel.Contains(new Vector2(p.x, Screen.height - p.y));
 
         static readonly float[] Speeds = { 0.25f, 0.5f, 1f, 2f, 4f, 8f };
 
+        void Start()
+        {
+            driver.WorldChanged += _ => crossingRunning = false;
+        }
+
         void Update()
         {
             frames++;
             fpsTimer += Time.unscaledDeltaTime;
-            if (fpsTimer >= 0.5f) { fps = frames / fpsTimer; frames = 0; fpsTimer = 0f; }
+            if (fpsTimer >= 0.5f)
+            {
+                fps = frames / fpsTimer;
+                frames = 0;
+                fpsTimer = 0f;
+                if (crossingRunning && driver.World.Tick > crossingStartTick + SimWorld.TicksPerSecond)
+                    crossingLowestFps = Mathf.Min(crossingLowestFps, fps);
+            }
+
+            TrackCrossing();
 
             var k = Keyboard.current;
             if (k == null) return;
@@ -52,6 +71,42 @@ namespace Wasteland
             driver.Speed = Speeds[Mathf.Clamp(i + direction, 0, Speeds.Length - 1)];
         }
 
+        // ---------- Live gate test ----------
+
+        void StartCrossing()
+        {
+            bootstrap.StartCityCrossing();
+            crossingRunning = true;
+            crossingStartTick = driver.World.Tick;
+            crossingLowestFps = float.MaxValue;
+            status = "Crossing: 200 units ordered to the far corner. Watch them go; results appear here.";
+            GameLog.Write("Live city crossing started, seed " + driver.World.Setup.Seed);
+        }
+
+        void TrackCrossing()
+        {
+            if (!crossingRunning || driver.World == null) return;
+            var world = driver.World;
+            if (world.Tick <= crossingStartTick + SimDriver.InputDelayTicks + 1) return;
+
+            int moving = 0;
+            foreach (var u in world.Units) if (u.Owner == 0 && u.HasOrders) moving++;
+            float seconds = (world.Tick - crossingStartTick) / (float)SimWorld.TicksPerSecond;
+
+            if (moving > 0 && seconds < CityCrossingTest.MaxSeconds) return;
+
+            crossingRunning = false;
+            int arrived = CityCrossingTest.CountArrived(world);
+            bool fpsOk = crossingLowestFps >= 55f;
+            bool passed = moving == 0 && arrived >= 196 && world.Stats.OrdersAbandoned == 0 && fpsOk;
+            status = (passed ? "GATE PASSED. " : "GATE NOT MET. ") + arrived + "/200 arrived in " + seconds.ToString("0.0") +
+                     " s, " + world.Stats.OrdersAbandoned + " gave up, lowest " + crossingLowestFps.ToString("0") + " fps" +
+                     (fpsOk ? "." : " (needs 55+; try a build, the editor is slower).");
+            GameLog.Write("Live crossing: " + status);
+        }
+
+        // ---------- Panel ----------
+
         void OnGUI()
         {
             if (!visible || driver.World == null) return;
@@ -63,7 +118,7 @@ namespace Wasteland
             GUI.color = Color.white;
 
             GUILayout.BeginArea(new Rect(panel.x + 10f, panel.y + 8f, panel.width - 20f, panel.height - 16f));
-            GUILayout.Label("WASTELAND RTS  ·  Phase 0 sandbox", header);
+            GUILayout.Label("WASTELAND RTS  ·  Phase 1 sandbox", header);
             GUILayout.Label(driver.IsReplay
                 ? "REPLAY  ·  tick " + world.Tick + " / " + driver.PlayingReplay.EndTick
                 : "LIVE  ·  controlling player " + driver.LocalPlayer + " (Tab to switch)", label);
@@ -74,6 +129,9 @@ namespace Wasteland
             GUILayout.Label("Seed " + world.Setup.Seed + "   ·   units " + world.Units.Count + "   ·   selected " +
                             (selection != null ? selection.SelectedCount : 0), label);
             GUILayout.Label("Sim " + driver.AverageTickMs.ToString("0.000") + " ms/tick   ·   " + fps.ToString("0") + " fps", label);
+            GUILayout.Label("Paths: " + world.Pathfinder.FieldsBuilt + " fields built, " + world.Pathfinder.CachedFields +
+                            " cached   ·   orders done " + world.Stats.OrdersCompleted + ", gave up " + world.Stats.OrdersAbandoned, small);
+            GUILayout.Label(GroupsText(), small);
 
             GUILayout.Space(6f);
             GUILayout.BeginHorizontal();
@@ -90,6 +148,10 @@ namespace Wasteland
             GUILayout.EndHorizontal();
 
             GUILayout.Space(6f);
+            GUILayout.Label("Phase 1 gate", header);
+            if (GUILayout.Button(crossingRunning ? "Crossing in progress..." : "Run: 200 units cross the city")) StartCrossing();
+
+            GUILayout.Space(4f);
             GUILayout.Label("Determinism", header);
             if (GUILayout.Button("Verify this match (re-simulate from start)")) VerifyCurrent();
             GUILayout.BeginHorizontal();
@@ -104,9 +166,27 @@ namespace Wasteland
             GUILayout.Space(6f);
             GUILayout.Label(status, small);
             GUILayout.FlexibleSpace();
-            GUILayout.Label("Left-drag select · right-click move · S stop · Ctrl+A all\n" +
+            GUILayout.Label("Drag/click select · double-click: same type · right-click move · A+click attack-move · " +
+                            "Shift queues · S stop · Ctrl+1-9 group, 1-9 select (twice: jump) · Ctrl+A all\n" +
                             "Arrows/edge pan · scroll zoom · Q/E rotate · Space home · F1 hide", small);
             GUILayout.EndArea();
+        }
+
+        string GroupsText()
+        {
+            if (selection == null) return "";
+            var sb = new System.Text.StringBuilder("Groups: ");
+            bool any = false;
+            for (int n = 1; n <= 9; n++)
+            {
+                int size = selection.GroupSize(n);
+                if (size == 0) continue;
+                sb.Append('[').Append(n).Append("] ").Append(size).Append("  ");
+                any = true;
+            }
+            if (!any) sb.Append("none (Ctrl+1-9 to make one)");
+            if (selection.AttackArmed) sb.Append("   · ATTACK-MOVE armed");
+            return sb.ToString();
         }
 
         void VerifyCurrent()

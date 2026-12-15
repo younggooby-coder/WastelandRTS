@@ -36,7 +36,11 @@ namespace Wasteland.Sim
                     var target = new FixVec2(
                         Fix.FromRaw(orders.Range(0, (int)world.Map.WorldWidth.Raw)),
                         Fix.FromRaw(orders.Range(0, (int)world.Map.WorldHeight.Raw)));
-                    var command = orders.Chance(9, 10) ? SimCommand.Move(player, ids, target) : SimCommand.Stop(player, ids);
+                    bool queued = orders.Chance(1, 4);
+                    int kind = orders.Range(0, 10);
+                    var command = kind < 6 ? SimCommand.Move(player, ids, target, queued)
+                                : kind < 9 ? SimCommand.AttackMove(player, ids, target, queued)
+                                : SimCommand.Stop(player, ids);
                     command.Tick = world.Tick + 2;     // same input delay as live play
                     command.Sequence = sequence[player]++;
                     world.Enqueue(command);

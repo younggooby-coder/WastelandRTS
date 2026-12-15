@@ -55,5 +55,29 @@ namespace Wasteland.EditorTools
                 allPassed ? "PASSED: all three runs re-simulated to identical state hashes. Details are in the Console."
                           : "FAILED: a replay did not reproduce its match. See the Console for the first tick that differed.", "OK");
         }
+
+        /// <summary>
+        /// The Phase 1 gate, headless: 200 units cross the ruined city on three different maps.
+        /// Checks they all arrive, none give up, the simulation stays inside its time budget, and replays match.
+        /// For the frame-rate half of the gate, use the "Run: 200 units cross the city" button in Play mode.
+        /// </summary>
+        [MenuItem("RTS/Run Pathing Gate Test (200 units)", priority = 42)]
+        public static void RunCrossingTest()
+        {
+            int[] seeds = { 1, 2, 3 };
+            bool allPassed = true;
+            for (int i = 0; i < seeds.Length; i++)
+            {
+                EditorUtility.DisplayProgressBar("Pathing gate test", "Map seed " + seeds[i] + ": 200 units crossing the city", i / (float)seeds.Length);
+                var report = CityCrossingTest.Run(seeds[i]);
+                allPassed &= report.Passed;
+                if (report.Passed) Debug.Log("[RTS] " + report.Summary);
+                else Debug.LogError("[RTS] " + report.Summary);
+            }
+            EditorUtility.ClearProgressBar();
+            EditorUtility.DisplayDialog("Pathing gate test",
+                allPassed ? "PASSED on all three maps: every unit arrived, none gave up, the sim stayed inside its time budget and replays matched. Details are in the Console."
+                          : "FAILED on at least one map. See the Console for which part.", "OK");
+        }
     }
 }

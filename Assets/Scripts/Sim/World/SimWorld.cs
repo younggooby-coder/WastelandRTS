@@ -3,6 +3,12 @@ using System.Collections.Generic;
 
 namespace Wasteland.Sim
 {
+    public enum Scenario
+    {
+        Sandbox = 0,       // a dozen units each, free play
+        CityCrossing = 1   // Phase 1 gate: 200 units on player 0 to send across the ruined city
+    }
+
     /// <summary>Everything needed to rebuild the same starting world on another machine or from a replay.</summary>
     [Serializable]
     public struct MatchSetup
@@ -10,18 +16,30 @@ namespace Wasteland.Sim
         public int Seed;
         public int MapWidth;       // tiles
         public int MapHeight;      // tiles
-        public int UnitsPerPlayer;
+        public int UnitsPerPlayer; // sandbox only
+        public Scenario Scenario;
 
         public static MatchSetup Sandbox(int seed) =>
-            new MatchSetup { Seed = seed, MapWidth = 128, MapHeight = 128, UnitsPerPlayer = 12 };
+            new MatchSetup { Seed = seed, MapWidth = 128, MapHeight = 128, UnitsPerPlayer = 12, Scenario = Scenario.Sandbox };
+
+        public static MatchSetup CityCrossing(int seed) =>
+            new MatchSetup { Seed = seed, MapWidth = 128, MapHeight = 128, UnitsPerPlayer = 12, Scenario = Scenario.CityCrossing };
+    }
+
+    /// <summary>Counters for testing and the debug panel. Part of the state hash.</summary>
+    public struct WorldStats
+    {
+        public int OrdersCompleted;
+        public int OrdersAbandoned;  // gave up: stuck for a long time, or the goal can't be reached
     }
 
     /// <summary>
     /// The game rules. Advances in fixed ticks (TicksPerSecond), knows nothing about Unity, rendering or input,
     /// and only changes through commands. Given the same MatchSetup and the same commands, every run produces
     /// the same state on every machine - ComputeHash() is how that is checked.
+    /// Movement lives in SimWorld.Movement.cs.
     /// </summary>
-    public sealed class SimWorld
+    public sealed partial class SimWorld
     {
         public const int TicksPerSecond = 20;
         public static readonly Fix TickDuration = Fix.Ratio(1, TicksPerSecond);
@@ -30,10 +48,13 @@ namespace Wasteland.Sim
         public const int CheckpointInterval = TicksPerSecond;
 
         public const int PlayerCount = 2;
+        public const int CrossingUnitCount = 200;
 
         public readonly MatchSetup Setup;
         public readonly MapGrid Map;
+        public readonly Pathfinder Pathfinder;
         public readonly DeterministicRandom Random;
+        public WorldStats Stats;
 
         /// <summary>Number of ticks that have run. Tick N's commands run during the (N+1)th Step().</summary>
         public int Tick { get; private set; }
@@ -43,7 +64,9 @@ namespace Wasteland.Sim
         readonly Dictionary<int, List<SimCommand>> pending = new Dictionary<int, List<SimCommand>>();
         readonly List<SimCommand> executed = new List<SimCommand>();
         readonly SortedDictionary<int, ulong> checkpoints = new SortedDictionary<int, ulong>();
+        readonly SpatialGrid grid;
         int nextUnitId = 1;
+        int nextGroupId = 1;
 
         public IReadOnlyList<SimUnit> Units => units;
         public IReadOnlyList<SimCommand> ExecutedCommands => executed;
@@ -53,7 +76,9 @@ namespace Wasteland.Sim
         {
             Setup = setup;
             Map = MapGrid.Generate(setup.Seed, setup.MapWidth, setup.MapHeight);
+            Pathfinder = new Pathfinder(Map);
             Random = new DeterministicRandom(setup.Seed ^ 0x5EED);
+            grid = new SpatialGrid(Map.WorldWidth, Map.WorldHeight);
             SpawnStartingUnits();
             checkpoints[0] = ComputeHash();
         }
@@ -74,11 +99,17 @@ namespace Wasteland.Sim
         {
             for (int player = 0; player < PlayerCount; player++)
             {
+                int count = Setup.Scenario != Scenario.CityCrossing ? Setup.UnitsPerPlayer
+                          : player == 0 ? CrossingUnitCount : 0; // crossing: nobody waiting at the far corner
                 FixVec2 start = Map.StartPositions[player];
-                int perRow = 4;
-                for (int i = 0; i < Setup.UnitsPerPlayer; i++)
+                int cols = 1;
+                while (cols * cols < count) cols++;
+                Fix spacing = Fix.FromInt(2);
+                Fix half = spacing * (cols - 1) / 2;
+
+                for (int i = 0; i < count; i++)
                 {
-                    var offset = FixVec2.FromInts((i % perRow - perRow / 2) * 3, (i / perRow - 1) * 3);
+                    var offset = new FixVec2(spacing * (i % cols) - half, spacing * (i / cols) - half);
                     var type = i % 3 == 0 ? UnitArchetype.ScoutBike : UnitArchetype.GunTruck;
                     Spawn(player, type, start + offset);
                 }
@@ -127,9 +158,15 @@ namespace Wasteland.Sim
         {
             switch (command.Type)
             {
-                case CommandType.Move: ExecuteMove(command); break;
+                case CommandType.Move: IssueGroupOrder(command, OrderType.Move); break;
+                case CommandType.AttackMove: IssueGroupOrder(command, OrderType.AttackMove); break;
                 case CommandType.Stop:
-                    foreach (var unit in OwnedUnits(command)) unit.HasMoveTarget = false;
+                    foreach (var unit in OwnedUnits(command))
+                    {
+                        unit.Orders.Clear();
+                        unit.Engaged = false;
+                        unit.StuckTicks = 0;
+                    }
                     break;
             }
         }
@@ -143,24 +180,48 @@ namespace Wasteland.Sim
             return result;
         }
 
-        /// <summary>Spreads the group into a loose square around the target so they don't all stack on one point.</summary>
-        void ExecuteMove(SimCommand command)
+        /// <summary>
+        /// Gives every unit in the command an order to the same goal tile (so they share one flow field),
+        /// each with its own spot in a loose square formation around the clicked point.
+        /// </summary>
+        void IssueGroupOrder(SimCommand command, OrderType type)
         {
             var group = OwnedUnits(command);
             if (group.Count == 0) return;
+
+            Map.WorldToTile(command.Target, out int clickX, out int clickY);
+            if (!Pathfinder.NearestWalkable(clickX, clickY, out int goalX, out int goalY)) return;
+            FlowField field = Pathfinder.GetField(goalX, goalY);
+
+            // Clicked on a ruin: centre the formation on the open ground next to it instead.
+            FixVec2 center = goalX == clickX && goalY == clickY ? command.Target : Map.TileCenter(goalX, goalY);
 
             int cols = 1;
             while (cols * cols < group.Count) cols++;
             Fix spacing = Fix.FromInt(2);
             Fix half = spacing * (cols - 1) / 2;
+            Fix groupRadius = half * 3 / 2 + spacing * 2;
+            int groupId = nextGroupId++;
 
             for (int i = 0; i < group.Count; i++)
             {
-                var offset = new FixVec2(spacing * (i % cols) - half, spacing * (i / cols) - half);
-                FixVec2 target = command.Target + offset;
-                if (Map.IsBlocked(target)) target = command.Target;
-                group[i].MoveTarget = target;
-                group[i].HasMoveTarget = true;
+                var slot = center + new FixVec2(spacing * (i % cols) - half, spacing * (i / cols) - half);
+                Map.WorldToTile(slot, out int sx, out int sy);
+                if (!field.Reaches(sx, sy)) slot = Map.TileCenter(goalX, goalY);
+
+                var order = new UnitOrder
+                {
+                    Type = type, Target = slot, GoalX = goalX, GoalY = goalY, GroupId = groupId, GroupRadius = groupRadius
+                };
+
+                var unit = group[i];
+                if (!command.Queued)
+                {
+                    unit.Orders.Clear();
+                    unit.Engaged = false;
+                    unit.StuckTicks = 0;
+                }
+                unit.Orders.Add(order);
             }
         }
 
@@ -171,46 +232,16 @@ namespace Wasteland.Sim
         {
             ExecutePendingCommands();
 
-            foreach (var unit in units)
-            {
-                unit.PreviousPosition = unit.Position;
-                if (unit.HasMoveTarget) MoveUnit(unit);
-            }
+            foreach (var unit in units) unit.PreviousPosition = unit.Position;
+            grid.Build(units);
+
+            UpdateEngagement();
+            MoveUnits();
+            Separate();
+            ResolveWallsAndProgress();
 
             Tick++;
             if (Tick % CheckpointInterval == 0) checkpoints[Tick] = ComputeHash();
-        }
-
-        /// <summary>
-        /// Phase 0 movement: straight line to the target, sliding along walls, stopping when fully blocked.
-        /// Phase 1 replaces this with flow-field pathfinding and steering.
-        /// </summary>
-        void MoveUnit(SimUnit unit)
-        {
-            FixVec2 delta = unit.MoveTarget - unit.Position;
-            Fix distance = delta.Magnitude;
-            Fix step = unit.Type.Speed * TickDuration;
-
-            if (distance <= step)
-            {
-                if (!Map.IsBlocked(unit.MoveTarget)) unit.Position = unit.MoveTarget;
-                unit.HasMoveTarget = false;
-                return;
-            }
-
-            FixVec2 direction = delta / distance;
-            FixVec2 next = unit.Position + direction * step;
-            unit.Facing = direction;
-
-            if (!Map.IsBlocked(next)) { unit.Position = next; return; }
-
-            // Slide along whichever axis is still open.
-            var slideX = new FixVec2(next.X, unit.Position.Y);
-            var slideY = new FixVec2(unit.Position.X, next.Y);
-            if (direction.X != Fix.Zero && !Map.IsBlocked(slideX)) { unit.Position = slideX; return; }
-            if (direction.Y != Fix.Zero && !Map.IsBlocked(slideY)) { unit.Position = slideY; return; }
-
-            unit.HasMoveTarget = false; // stuck: give up until pathfinding exists
         }
 
         // ---------- Hash ----------
@@ -224,6 +255,9 @@ namespace Wasteland.Sim
             ulong h = 14695981039346656037UL; // FNV-1a 64-bit
             Mix(ref h, Tick);
             Mix(ref h, (long)Random.State);
+            Mix(ref h, nextGroupId);
+            Mix(ref h, Stats.OrdersCompleted);
+            Mix(ref h, Stats.OrdersAbandoned);
             Mix(ref h, units.Count);
             foreach (var u in units)
             {
@@ -234,9 +268,21 @@ namespace Wasteland.Sim
                 Mix(ref h, u.Position.Y.Raw);
                 Mix(ref h, u.Facing.X.Raw);
                 Mix(ref h, u.Facing.Y.Raw);
-                Mix(ref h, u.HasMoveTarget ? 1 : 0);
-                Mix(ref h, u.MoveTarget.X.Raw);
-                Mix(ref h, u.MoveTarget.Y.Raw);
+                Mix(ref h, u.Engaged ? 1 : 0);
+                Mix(ref h, u.TouchedArrivedGroupmate ? 1 : 0);
+                Mix(ref h, u.LastGroupId);
+                Mix(ref h, u.StuckTicks);
+                Mix(ref h, u.Orders.Count);
+                foreach (var o in u.Orders)
+                {
+                    Mix(ref h, (int)o.Type);
+                    Mix(ref h, o.Target.X.Raw);
+                    Mix(ref h, o.Target.Y.Raw);
+                    Mix(ref h, o.GoalX);
+                    Mix(ref h, o.GoalY);
+                    Mix(ref h, o.GroupId);
+                    Mix(ref h, o.GroupRadius.Raw);
+                }
             }
             return h;
         }

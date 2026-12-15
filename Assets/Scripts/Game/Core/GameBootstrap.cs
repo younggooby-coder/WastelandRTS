@@ -33,6 +33,7 @@ namespace Wasteland
             selection.driver = driver;
             selection.worldView = worldView;
             selection.cam = cam;
+            selection.rtsCamera = rtsCamera;
 
             var hud = gameObject.AddComponent<DebugHUD>();
             hud.driver = driver;
@@ -43,14 +44,27 @@ namespace Wasteland
             StartNewMatch(seed);
         }
 
-        public void StartNewMatch(int matchSeed)
+        public void StartNewMatch(int matchSeed, Scenario scenario = Scenario.Sandbox)
         {
             if (matchSeed == 0) matchSeed = Random.Range(1, 1000000);
-            var setup = MatchSetup.Sandbox(matchSeed);
+            var setup = scenario == Scenario.CityCrossing ? MatchSetup.CityCrossing(matchSeed) : MatchSetup.Sandbox(matchSeed);
             setup.MapWidth = mapTiles;
             setup.MapHeight = mapTiles;
             setup.UnitsPerPlayer = unitsPerPlayer;
+            driver.LocalPlayer = 0;
             driver.StartMatch(setup);
+        }
+
+        /// <summary>
+        /// The Phase 1 gate, live: 200 units ordered from one corner to the other through the city.
+        /// The debug panel reports the time, how many arrived and the lowest frame rate seen.
+        /// </summary>
+        public void StartCityCrossing()
+        {
+            StartNewMatch(0, Scenario.CityCrossing);
+            driver.Issue(CityCrossingTest.CreateOrder(driver.World));
+            rtsCamera.LookAt(new Vector3(driver.World.Map.WorldWidth.ToFloat() * 0.35f, 0f, driver.World.Map.WorldHeight.ToFloat() * 0.35f));
+            rtsCamera.ZoomTo(rtsCamera.maxDistance * 0.8f);
         }
 
         void OnWorldChanged(SimWorld world)

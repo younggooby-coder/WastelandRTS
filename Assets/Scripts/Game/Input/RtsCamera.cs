@@ -39,9 +39,14 @@ namespace Wasteland
             Apply();
         }
 
+        public void ZoomTo(float newDistance)
+        {
+            targetDistance = Mathf.Clamp(newDistance, minDistance, maxDistance);
+        }
+
         void Start()
         {
-            targetDistance = distance;
+            if (targetDistance <= 0f) targetDistance = distance;
             if (focus == Vector3.zero) focus = home;
             Apply();
         }
