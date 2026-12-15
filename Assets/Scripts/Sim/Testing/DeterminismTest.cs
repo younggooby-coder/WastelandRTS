@@ -18,10 +18,10 @@ namespace Wasteland.Sim
             public double LiveMilliseconds;
         }
 
-        public static Report Run(int seed, int seconds, int ordersPerSecond)
+        public static Report Run(GameData data, int seed, int seconds, int ordersPerSecond)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var world = new SimWorld(MatchSetup.Sandbox(seed));
+            var world = new SimWorld(MatchSetup.Sandbox(seed, data.Map.SandboxSize), data);
             var orders = new DeterministicRandom(seed * 31 + 7);   // separate from the world's own random
             var sequence = new int[SimWorld.PlayerCount];
             int totalTicks = seconds * SimWorld.TicksPerSecond;
@@ -37,10 +37,27 @@ namespace Wasteland.Sim
                         Fix.FromRaw(orders.Range(0, (int)world.Map.WorldWidth.Raw)),
                         Fix.FromRaw(orders.Range(0, (int)world.Map.WorldHeight.Raw)));
                     bool queued = orders.Chance(1, 4);
-                    int kind = orders.Range(0, 10);
-                    var command = kind < 6 ? SimCommand.Move(player, ids, target, queued)
-                                : kind < 9 ? SimCommand.AttackMove(player, ids, target, queued)
-                                : SimCommand.Stop(player, ids);
+                    int kind = orders.Range(0, 14);
+                    SimCommand command;
+                    if (kind < 5) command = SimCommand.Move(player, ids, target, queued);
+                    else if (kind < 8) command = SimCommand.AttackMove(player, ids, target, queued);
+                    else if (kind < 9) command = SimCommand.Stop(player, ids);
+                    else if (kind < 11 && world.Nodes.Count > 0)
+                        command = SimCommand.Gather(player, ids, world.Nodes[orders.Range(0, world.Nodes.Count)].Id, queued);
+                    else if (kind < 13)
+                    {
+                        // Train something at one of the player's buildings, if it trains anything.
+                        SimBuilding trainer = null;
+                        foreach (var b in world.Buildings) if (b.Owner == player && b.Type.Trains.Count > 0) { trainer = b; break; }
+                        command = trainer == null ? SimCommand.Stop(player, ids)
+                            : SimCommand.Train(player, trainer.Id, trainer.Type.Trains[orders.Range(0, trainer.Type.Trains.Count)].TypeId);
+                    }
+                    else
+                    {
+                        var windmill = data.Building("windmill");
+                        Map(world, target, out int tx, out int ty);
+                        command = SimCommand.PlaceBuilding(player, ids, windmill.TypeId, tx, ty, queued);
+                    }
                     command.Tick = world.Tick + 2;     // same input delay as live play
                     command.Sequence = sequence[player]++;
                     world.Enqueue(command);
@@ -51,7 +68,7 @@ namespace Wasteland.Sim
             double liveMs = watch.Elapsed.TotalMilliseconds;
 
             var replay = Replay.Parse(Replay.FromWorld(world).ToText());
-            var verify = replay.Verify();
+            var verify = replay.Verify(data);
 
             return new Report
             {
@@ -63,6 +80,8 @@ namespace Wasteland.Sim
                           " ticks), " + issued + " orders. Live run " + liveMs.ToString("0") + " ms. Replay: " + verify
             };
         }
+
+        static void Map(SimWorld world, FixVec2 p, out int tx, out int ty) => world.Map.WorldToTile(p, out tx, out ty);
 
         static List<int> PickUnits(SimWorld world, int player, DeterministicRandom rng)
         {

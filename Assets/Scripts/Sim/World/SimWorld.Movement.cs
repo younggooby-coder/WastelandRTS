@@ -1,8 +1,7 @@
 namespace Wasteland.Sim
 {
     /// <summary>
-    /// Phase 1 movement. Each tick:
-    ///  1. Attack-move units with an enemy in range hold (Engaged); Phase 3 makes them shoot.
+    /// Phase 1 movement. Each tick (after combat, which handles attacking and chasing - see SimWorld.Combat):
     ///  2. Every moving unit steps toward an aim point: straight at its formation spot when the line is clear,
     ///     otherwise as far along the group's flow field as it can see.
     ///  3. Overlapping units push apart. Idle units give way to moving ones, and units meeting head-on both
@@ -25,56 +24,6 @@ namespace Wasteland.Sim
         static readonly Fix Quarter = Fix.Ratio(1, 4);
         static readonly Fix ThreeQuarters = Fix.Ratio(3, 4);
 
-        // ---------- 1. Attack-move engagement ----------
-
-        void UpdateEngagement()
-        {
-            for (int i = 0; i < units.Count; i++)
-            {
-                var unit = units[i];
-                var order = unit.CurrentOrder;
-                if (order == null || order.Type != OrderType.AttackMove) { unit.Engaged = false; continue; }
-
-                int enemy = NearestEnemy(i, unit.Type.AcquireRange);
-                unit.Engaged = enemy >= 0;
-                if (unit.Engaged)
-                {
-                    var toEnemy = units[enemy].Position - unit.Position;
-                    Fix d = toEnemy.Magnitude;
-                    if (d > Fix.Zero) unit.Facing = toEnemy / d;
-                }
-            }
-        }
-
-        /// <summary>Index of the closest enemy within range, or -1. Ties go to the lower unit id.</summary>
-        int NearestEnemy(int index, Fix range)
-        {
-            var unit = units[index];
-            int reach = (range / SpatialGrid.CellSize).FloorToInt() + 1;
-            grid.CellOf(unit.Position, out int cx, out int cy);
-            Fix best = range * range;
-            int found = -1;
-
-            for (int y = cy - reach; y <= cy + reach; y++)
-            {
-                for (int x = cx - reach; x <= cx + reach; x++)
-                {
-                    for (int j = grid.First(x, y); j >= 0; j = grid.Next(j))
-                    {
-                        var other = units[j];
-                        if (other.Owner == unit.Owner) continue;
-                        Fix d2 = FixVec2.SqrDistance(other.Position, unit.Position);
-                        if (d2 < best || (d2 == best && found >= 0 && j < found))
-                        {
-                            best = d2;
-                            found = j;
-                        }
-                    }
-                }
-            }
-            return found;
-        }
-
         // ---------- 2. Steering ----------
 
         void MoveUnits()
@@ -82,7 +31,7 @@ namespace Wasteland.Sim
             foreach (var unit in units)
             {
                 var order = unit.CurrentOrder;
-                if (order == null || unit.Engaged) continue;
+                if (order == null || unit.Engaged || order.IsWork || order.Type == OrderType.Attack || !unit.IsAlive) continue; // work and attack orders move elsewhere
 
                 Fix step = unit.Type.Speed * TickDuration;
                 FixVec2 toSpot = order.Target - unit.Position;
@@ -123,6 +72,15 @@ namespace Wasteland.Sim
         {
             aim = order.Target;
             if (distance <= DirectRange && Pathfinder.LineIsClear(unit.Position, order.Target)) return true;
+
+            // Something was built on the goal tile since the order was given: re-aim at the nearest open tile.
+            if (Map.IsBlocked(order.GoalX, order.GoalY) &&
+                Pathfinder.NearestWalkable(order.GoalX, order.GoalY, out int gx, out int gy))
+            {
+                order.GoalX = gx;
+                order.GoalY = gy;
+                if (Map.IsBlocked(order.Target)) order.Target = Map.TileCenter(gx, gy);
+            }
 
             FlowField field = Pathfinder.GetField(order.GoalX, order.GoalY);
             Map.WorldToTile(unit.Position, out int tx, out int ty);
@@ -173,6 +131,13 @@ namespace Wasteland.Sim
 
         void Resolve(SimUnit a, SimUnit b)
         {
+            if (!a.IsAlive || !b.IsAlive) return;
+
+            // Workers on a job pass through each other, so a busy wreck or depository never jams.
+            if (a.IsWorker && b.IsWorker && a.Owner == b.Owner &&
+                ((a.CurrentOrder != null && a.CurrentOrder.IsWork) || (b.CurrentOrder != null && b.CurrentOrder.IsWork)))
+                return;
+
             Fix minDistance = a.Type.Radius + b.Type.Radius;
             FixVec2 delta = b.Position - a.Position;
             Fix d2 = delta.SqrMagnitude;
@@ -237,7 +202,13 @@ namespace Wasteland.Sim
                 var keepY = new FixVec2(unit.PreviousPosition.X, p.Y);
                 if (!Map.IsBlocked(keepX)) p = keepX;
                 else if (!Map.IsBlocked(keepY)) p = keepY;
-                else p = unit.PreviousPosition;
+                else if (!Map.IsBlocked(unit.PreviousPosition)) p = unit.PreviousPosition;
+                else
+                {
+                    // A building went up on top of this unit: hop out to the nearest open tile.
+                    Map.WorldToTile(p, out int bx, out int by);
+                    if (Pathfinder.NearestWalkable(bx, by, out int ox, out int oy)) p = Map.TileCenter(ox, oy);
+                }
             }
 
             Map.WorldToTile(p, out int tx, out int ty);

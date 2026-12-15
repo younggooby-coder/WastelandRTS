@@ -39,7 +39,12 @@ namespace Wasteland
 
                 points.Clear();
                 points.Add(Visuals.ToWorld(unit.Position, Height));
-                foreach (var order in unit.Orders) points.Add(Visuals.ToWorld(order.Target, Height));
+                foreach (var order in unit.Orders)
+                {
+                    if (order.Type == OrderType.Construct || order.Type == OrderType.Attack || order.Type == OrderType.ReturnCargo) break; // no single point to draw to
+                    points.Add(Visuals.ToWorld(order.Target, Height));
+                }
+                if (points.Count < 2) continue;
 
                 var line = Get(used++);
                 line.positionCount = points.Count;

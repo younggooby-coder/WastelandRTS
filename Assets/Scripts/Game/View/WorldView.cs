@@ -5,19 +5,26 @@ using Wasteland.Sim;
 namespace Wasteland
 {
     /// <summary>
-    /// Builds the greybox wasteland from the simulation's map (ground, old streets, ruined buildings, wrecks)
-    /// and keeps one UnitView per simulation unit. Purely visual: random numbers here never affect the game.
+    /// Builds the greybox wasteland from the simulation's map (ground, old streets, ruined buildings) and keeps
+    /// a view for every unit, resource node and building, plus the pipes. Views only read the simulation.
+    /// Random numbers here are for looks only and never affect the game.
     /// </summary>
     public class WorldView : MonoBehaviour
     {
         public SimDriver driver;
 
         readonly Dictionary<int, UnitView> views = new Dictionary<int, UnitView>();
+        readonly Dictionary<int, NodeView> nodeViews = new Dictionary<int, NodeView>();
+        readonly Dictionary<int, BuildingView> buildingViews = new Dictionary<int, BuildingView>();
         readonly List<int> stale = new List<int>();
-        Transform mapRoot, unitRoot;
+        Transform mapRoot, unitRoot, nodeRoot, buildingRoot;
+        PipeView pipes;
 
         public IEnumerable<UnitView> Views => views.Values;
+        public IEnumerable<BuildingView> BuildingViews => buildingViews.Values;
         public bool TryGetView(int unitId, out UnitView view) => views.TryGetValue(unitId, out view);
+        public bool TryGetBuildingView(int id, out BuildingView view) => buildingViews.TryGetValue(id, out view);
+        public bool TryGetNodeView(int id, out NodeView view) => nodeViews.TryGetValue(id, out view);
 
         static readonly Color Dust = new Color(0.47f, 0.41f, 0.32f);
         static readonly Color Ash = new Color(0.36f, 0.33f, 0.29f);
@@ -49,15 +56,76 @@ namespace Wasteland
         {
             if (mapRoot != null) Destroy(mapRoot.gameObject);
             if (unitRoot != null) Destroy(unitRoot.gameObject);
+            if (nodeRoot != null) Destroy(nodeRoot.gameObject);
+            if (buildingRoot != null) Destroy(buildingRoot.gameObject);
+            if (pipes != null) pipes.Destroy();
             views.Clear();
+            nodeViews.Clear();
+            buildingViews.Clear();
 
             mapRoot = new GameObject("Map").transform;
             unitRoot = new GameObject("Units").transform;
+            nodeRoot = new GameObject("Resources").transform;
+            buildingRoot = new GameObject("Buildings").transform;
+            pipes = new PipeView();
             BuildMap(world.Map);
             SyncUnits();
+            SyncNodes();
+            SyncBuildings();
         }
 
-        void LateUpdate() => SyncUnits();
+        void LateUpdate()
+        {
+            if (driver.World == null) return;
+            SyncUnits();
+            SyncNodes();
+            SyncBuildings();
+            pipes.Sync(driver.World, driver.LocalPlayer);
+        }
+
+        void SyncNodes()
+        {
+            var world = driver.World;
+            foreach (var node in world.Nodes)
+            {
+                if (!nodeViews.TryGetValue(node.Id, out var view))
+                {
+                    view = NodeView.Create(node, world.Map, nodeRoot);
+                    nodeViews.Add(node.Id, view);
+                }
+                view.Refresh();
+            }
+            if (nodeViews.Count == world.Nodes.Count) return;
+            stale.Clear();
+            foreach (var id in nodeViews.Keys) if (!world.TryGetNode(id, out _)) stale.Add(id);
+            foreach (var id in stale)
+            {
+                Destroy(nodeViews[id].gameObject);
+                nodeViews.Remove(id);
+            }
+        }
+
+        void SyncBuildings()
+        {
+            var world = driver.World;
+            foreach (var b in world.Buildings)
+            {
+                if (!buildingViews.TryGetValue(b.Id, out var view))
+                {
+                    view = BuildingView.Create(b, world, buildingRoot);
+                    buildingViews.Add(b.Id, view);
+                }
+                view.Refresh(driver.LocalPlayer);
+            }
+            if (buildingViews.Count == world.Buildings.Count) return;
+            stale.Clear();
+            foreach (var id in buildingViews.Keys) if (!world.TryGetBuilding(id, out _)) stale.Add(id);
+            foreach (var id in stale)
+            {
+                Destroy(buildingViews[id].gameObject);
+                buildingViews.Remove(id);
+            }
+        }
 
         /// <summary>Creates views for new units and removes views whose unit is gone.</summary>
         void SyncUnits()
@@ -112,11 +180,9 @@ namespace Wasteland
                     Visuals.Shape(PrimitiveType.Cube, mapRoot, "Street EW", new Vector3(cx, 0.012f, s + tile), new Vector3(cityHalf * 2f, 0.02f, tile * 2f), Asphalt);
             }
 
+            // Ruined buildings. Wrecks and gas deposits are resource nodes, drawn by NodeView.
             foreach (var ruin in map.Ruins)
-            {
                 if (ruin.Kind == RuinKind.Building) BuildRuin(ruin, tile, rng);
-                else BuildWreck(ruin, tile, rng);
-            }
 
             // Start areas: a faint pad in each player's colour.
             for (int i = 0; i < map.StartPositions.Count; i++)
@@ -161,18 +227,6 @@ namespace Wasteland
                 var chunk = Visuals.Shape(PrimitiveType.Cube, root, "Rubble", p, new Vector3(size, size * 0.6f, size * 0.8f), color * 0.8f);
                 chunk.transform.rotation = Quaternion.Euler((float)rng.NextDouble() * 30f, (float)rng.NextDouble() * 360f, (float)rng.NextDouble() * 30f);
             }
-        }
-
-        void BuildWreck(Ruin r, float tile, System.Random rng)
-        {
-            Color color = Rust[r.Variant % Rust.Length];
-            var root = new GameObject("Wreck").transform;
-            root.SetParent(mapRoot, false);
-            root.position = new Vector3(r.X * tile + tile / 2f, 0f, r.Y * tile + tile / 2f);
-            root.rotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, (float)rng.NextDouble() < 0.2 ? 18f : 0f);
-
-            Visuals.Shape(PrimitiveType.Cube, root, "Body", new Vector3(0f, 0.45f, 0f), new Vector3(1.6f, 0.6f, 2.6f), color);
-            Visuals.Shape(PrimitiveType.Cube, root, "Cabin", new Vector3(0f, 0.95f, -0.2f), new Vector3(1.4f, 0.45f, 1.2f), color * 0.75f);
         }
     }
 }

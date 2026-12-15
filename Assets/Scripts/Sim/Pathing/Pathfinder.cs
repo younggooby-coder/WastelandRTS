@@ -13,8 +13,9 @@ namespace Wasteland.Sim
         const int Capacity = 48;
 
         readonly MapGrid map;
-        readonly Dictionary<int, FlowField> cache = new Dictionary<int, FlowField>();
+        readonly Dictionary<long, FlowField> cache = new Dictionary<long, FlowField>();
         int clock;
+        int mapVersion;
 
         /// <summary>How many fields have been built (for the debug panel).</summary>
         public int FieldsBuilt { get; private set; }
@@ -22,18 +23,49 @@ namespace Wasteland.Sim
 
         public Pathfinder(MapGrid map) { this.map = map; }
 
+        /// <summary>Field toward one goal tile (move orders).</summary>
         public FlowField GetField(int goalX, int goalY)
         {
-            clock++;
-            int key = goalY * map.Width + goalX;
-            if (cache.TryGetValue(key, out var field))
-            {
-                field.LastUsed = clock;
-                return field;
-            }
+            long key = goalY * map.Width + goalX;
+            var field = Lookup(key);
+            if (field != null) return field;
+            return Store(key, new FlowField(map, goalX, goalY));
+        }
 
+        /// <summary>
+        /// Field toward any open tile touching (or inside) a rectangle: how workers reach a wreck, a building
+        /// or a pipe tile from whichever side is closest.
+        /// </summary>
+        public FlowField GetFieldToArea(int x, int y, int w, int h)
+        {
+            long key = (1L << 62) | ((long)x << 45) | ((long)y << 30) | ((long)w << 15) | (long)h;
+            var field = Lookup(key);
+            if (field != null) return field;
+
+            var goals = new List<int>();
+            for (int ty = y - 1; ty <= y + h; ty++)
+                for (int tx = x - 1; tx <= x + w; tx++)
+                    if (!map.IsBlocked(tx, ty)) goals.Add(ty * map.Width + tx);
+            return Store(key, new FlowField(map, goals));
+        }
+
+        FlowField Lookup(long key)
+        {
+            clock++;
+            if (mapVersion != map.Version)
+            {
+                cache.Clear(); // a building went up or a wreck was emptied: every field may be out of date
+                mapVersion = map.Version;
+            }
+            if (!cache.TryGetValue(key, out var field)) return null;
+            field.LastUsed = clock;
+            return field;
+        }
+
+        FlowField Store(long key, FlowField field)
+        {
             if (cache.Count >= Capacity) EvictOldest();
-            field = new FlowField(map, goalX, goalY) { LastUsed = clock };
+            field.LastUsed = clock;
             cache.Add(key, field);
             FieldsBuilt++;
             return field;
@@ -41,7 +73,8 @@ namespace Wasteland.Sim
 
         void EvictOldest()
         {
-            int oldestKey = -1, oldest = int.MaxValue;
+            long oldestKey = -1;
+            int oldest = int.MaxValue;
             foreach (var kv in cache)
                 if (kv.Value.LastUsed < oldest) { oldest = kv.Value.LastUsed; oldestKey = kv.Key; }
             if (oldestKey >= 0) cache.Remove(oldestKey);

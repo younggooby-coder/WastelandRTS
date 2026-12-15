@@ -9,13 +9,22 @@ namespace Wasteland.Sim
     {
         Move = 1,
         Stop = 2,
-        AttackMove = 3
+        AttackMove = 3,
+        Gather = 4,         // workers -> resource node (TargetId)
+        PlaceBuilding = 5,  // building type (Param) at tile (TileX, TileY); workers build it. TileX2 = 1: also lay the shortest pipe to your network
+        BuildPipe = 6,      // L-shaped pipe from (TileX, TileY) to (TileX2, TileY2); Param 1 = vertical leg first
+        Construct = 7,      // workers help build a site or pipe job (TargetId)
+        Train = 8,          // building (TargetId) trains unit type (Param)
+        CancelTrain = 9,    // building (TargetId) drops the last queued unit, refunded
+        SetRally = 10,      // buildings (UnitIds) send new units to Target (or gather from node TargetId)
+        ReturnCargo = 11,   // workers unload at depository (TargetId), then gather from the wreck nearest it
+        Attack = 12         // units attack one target: a unit or building id, or a pipe tile as -(tile index + 1)
     }
 
     /// <summary>
     /// An order from a player (or the AI), stamped with the tick it runs on.
     /// Commands are the ONLY way anything outside the simulation changes it, which is what makes
-    /// replays and lockstep multiplayer possible: same seed + same commands = same game.
+    /// replays and lockstep multiplayer possible: same seed + same data + same commands = same game.
     /// </summary>
     public sealed class SimCommand
     {
@@ -26,6 +35,12 @@ namespace Wasteland.Sim
         public bool Queued;     // Shift: add to the end of the units' orders instead of replacing them
         public FixVec2 Target;
         public int[] UnitIds = Array.Empty<int>();
+        public int TargetId;
+        public int Param;
+        public int TileX, TileY, TileX2, TileY2;
+
+        /// <summary>Commands addressed to a building rather than to units (allowed with no units selected).</summary>
+        public bool IsBuildingCommand => Type == CommandType.Train || Type == CommandType.CancelTrain || Type == CommandType.SetRally;
 
         public static SimCommand Move(int player, IEnumerable<int> unitIds, FixVec2 target, bool queued = false) =>
             new SimCommand { Player = player, Type = CommandType.Move, Target = target, Queued = queued, UnitIds = ToSortedArray(unitIds) };
@@ -36,6 +51,33 @@ namespace Wasteland.Sim
         public static SimCommand Stop(int player, IEnumerable<int> unitIds) =>
             new SimCommand { Player = player, Type = CommandType.Stop, UnitIds = ToSortedArray(unitIds) };
 
+        public static SimCommand Gather(int player, IEnumerable<int> workerIds, int nodeId, bool queued = false) =>
+            new SimCommand { Player = player, Type = CommandType.Gather, TargetId = nodeId, Queued = queued, UnitIds = ToSortedArray(workerIds) };
+
+        public static SimCommand PlaceBuilding(int player, IEnumerable<int> workerIds, int buildingTypeId, int tileX, int tileY, bool queued = false, bool autoPipe = true) =>
+            new SimCommand { Player = player, Type = CommandType.PlaceBuilding, Param = buildingTypeId, TileX = tileX, TileY = tileY, TileX2 = autoPipe ? 1 : 0, Queued = queued, UnitIds = ToSortedArray(workerIds) };
+
+        public static SimCommand Attack(int player, IEnumerable<int> unitIds, int targetId, bool queued = false) =>
+            new SimCommand { Player = player, Type = CommandType.Attack, TargetId = targetId, Queued = queued, UnitIds = ToSortedArray(unitIds) };
+
+        public static SimCommand ReturnCargo(int player, IEnumerable<int> workerIds, int depositoryId, bool queued = false) =>
+            new SimCommand { Player = player, Type = CommandType.ReturnCargo, TargetId = depositoryId, Queued = queued, UnitIds = ToSortedArray(workerIds) };
+
+        public static SimCommand BuildPipe(int player, IEnumerable<int> workerIds, int x1, int y1, int x2, int y2, bool verticalFirst, bool queued = false) =>
+            new SimCommand { Player = player, Type = CommandType.BuildPipe, TileX = x1, TileY = y1, TileX2 = x2, TileY2 = y2, Param = verticalFirst ? 1 : 0, Queued = queued, UnitIds = ToSortedArray(workerIds) };
+
+        public static SimCommand Construct(int player, IEnumerable<int> workerIds, int targetId, bool queued = false) =>
+            new SimCommand { Player = player, Type = CommandType.Construct, TargetId = targetId, Queued = queued, UnitIds = ToSortedArray(workerIds) };
+
+        public static SimCommand Train(int player, int buildingId, int unitTypeId) =>
+            new SimCommand { Player = player, Type = CommandType.Train, TargetId = buildingId, Param = unitTypeId };
+
+        public static SimCommand CancelTrain(int player, int buildingId) =>
+            new SimCommand { Player = player, Type = CommandType.CancelTrain, TargetId = buildingId };
+
+        public static SimCommand SetRally(int player, IEnumerable<int> buildingIds, FixVec2 target, int nodeId) =>
+            new SimCommand { Player = player, Type = CommandType.SetRally, Target = target, TargetId = nodeId, UnitIds = ToSortedArray(buildingIds) };
+
         static int[] ToSortedArray(IEnumerable<int> ids)
         {
             var list = new List<int>(ids);
@@ -43,24 +85,27 @@ namespace Wasteland.Sim
             return list.ToArray();
         }
 
-        // ---------- Text form, used by replay files: "tick player sequence type targetXRaw targetYRaw id,id,id flags" ----------
+        // ---------- Text form, used by replay files ----------
+        // "tick player sequence type targetXRaw targetYRaw id,id,id flags targetId param tileX tileY tileX2 tileY2"
 
         public string Serialize()
         {
+            var inv = CultureInfo.InvariantCulture;
             var sb = new StringBuilder();
-            sb.Append(Tick.ToString(CultureInfo.InvariantCulture)).Append(' ');
-            sb.Append(Player.ToString(CultureInfo.InvariantCulture)).Append(' ');
-            sb.Append(Sequence.ToString(CultureInfo.InvariantCulture)).Append(' ');
-            sb.Append(((int)Type).ToString(CultureInfo.InvariantCulture)).Append(' ');
-            sb.Append(Target.X.Raw.ToString(CultureInfo.InvariantCulture)).Append(' ');
-            sb.Append(Target.Y.Raw.ToString(CultureInfo.InvariantCulture)).Append(' ');
+            sb.Append(Tick.ToString(inv)).Append(' ');
+            sb.Append(Player.ToString(inv)).Append(' ');
+            sb.Append(Sequence.ToString(inv)).Append(' ');
+            sb.Append(((int)Type).ToString(inv)).Append(' ');
+            sb.Append(Target.X.Raw.ToString(inv)).Append(' ');
+            sb.Append(Target.Y.Raw.ToString(inv)).Append(' ');
             for (int i = 0; i < UnitIds.Length; i++)
             {
                 if (i > 0) sb.Append(',');
-                sb.Append(UnitIds[i].ToString(CultureInfo.InvariantCulture));
+                sb.Append(UnitIds[i].ToString(inv));
             }
             if (UnitIds.Length == 0) sb.Append('-');
             sb.Append(' ').Append(Queued ? '1' : '0');
+            foreach (int v in new[] { TargetId, Param, TileX, TileY, TileX2, TileY2 }) sb.Append(' ').Append(v.ToString(inv));
             return sb.ToString();
         }
 
@@ -68,7 +113,7 @@ namespace Wasteland.Sim
         {
             command = null;
             var parts = line.Trim().Split(' ');
-            if (parts.Length != 7 && parts.Length != 8) return false;
+            if (parts.Length != 14) return false;
             var inv = CultureInfo.InvariantCulture;
             try
             {
@@ -79,7 +124,13 @@ namespace Wasteland.Sim
                     Sequence = int.Parse(parts[2], inv),
                     Type = (CommandType)int.Parse(parts[3], inv),
                     Target = new FixVec2(Fix.FromRaw(long.Parse(parts[4], inv)), Fix.FromRaw(long.Parse(parts[5], inv))),
-                    Queued = parts.Length == 8 && parts[7] == "1"
+                    Queued = parts[7] == "1",
+                    TargetId = int.Parse(parts[8], inv),
+                    Param = int.Parse(parts[9], inv),
+                    TileX = int.Parse(parts[10], inv),
+                    TileY = int.Parse(parts[11], inv),
+                    TileX2 = int.Parse(parts[12], inv),
+                    TileY2 = int.Parse(parts[13], inv)
                 };
                 if (parts[6] != "-")
                 {
@@ -94,9 +145,11 @@ namespace Wasteland.Sim
             catch (OverflowException) { return false; }
         }
 
-        public SimCommand Clone() => new SimCommand
+        public SimCommand Clone()
         {
-            Tick = Tick, Player = Player, Sequence = Sequence, Type = Type, Queued = Queued, Target = Target, UnitIds = (int[])UnitIds.Clone()
-        };
+            var c = (SimCommand)MemberwiseClone();
+            c.UnitIds = (int[])UnitIds.Clone();
+            return c;
+        }
     }
 }

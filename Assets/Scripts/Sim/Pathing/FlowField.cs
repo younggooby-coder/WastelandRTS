@@ -18,18 +18,26 @@ namespace Wasteland.Sim
         internal static readonly int[] DX = { 1, -1, 0, 0, 1, 1, -1, -1 };
         internal static readonly int[] DY = { 0, 0, 1, -1, 1, -1, 1, -1 };
 
-        public readonly int GoalX, GoalY;
+        public readonly int GoalX, GoalY;   // the first goal tile
         readonly MapGrid map;
         readonly int[] cost;
+        readonly List<int> goals;
 
         /// <summary>Last tick this field was asked for (cache bookkeeping only, never affects the game).</summary>
         internal int LastUsed;
 
-        public FlowField(MapGrid map, int goalX, int goalY)
+        public FlowField(MapGrid map, int goalX, int goalY) : this(map, new List<int> { goalY * map.Width + goalX }) { }
+
+        /// <summary>
+        /// A field toward the nearest of several goal tiles (tile indexes, y * width + x). Used to reach
+        /// "anywhere beside this building": every open tile around it is a goal.
+        /// </summary>
+        public FlowField(MapGrid map, List<int> goalTiles)
         {
             this.map = map;
-            GoalX = goalX;
-            GoalY = goalY;
+            goals = goalTiles;
+            GoalX = goalTiles.Count > 0 ? goalTiles[0] % map.Width : 0;
+            GoalY = goalTiles.Count > 0 ? goalTiles[0] / map.Width : 0;
             cost = new int[map.Width * map.Height];
             Build();
         }
@@ -37,13 +45,15 @@ namespace Wasteland.Sim
         void Build()
         {
             for (int i = 0; i < cost.Length; i++) cost[i] = Unreachable;
-            if (map.IsBlocked(GoalX, GoalY)) return;
 
             int w = map.Width;
             var heap = new MinHeap();
-            int goal = GoalY * w + GoalX;
-            cost[goal] = 0;
-            heap.Push(0, goal);
+            foreach (int goal in goals)
+            {
+                if (map.IsBlocked(goal % w, goal / w) || cost[goal] == 0) continue;
+                cost[goal] = 0;
+                heap.Push(0, goal);
+            }
 
             while (heap.Count > 0)
             {

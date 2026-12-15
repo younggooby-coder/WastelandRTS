@@ -13,9 +13,10 @@ namespace Wasteland.Sim
     /// </summary>
     public sealed class Replay
     {
-        public const string Header = "WASTELAND-REPLAY 2";
+        public const string Header = "WASTELAND-REPLAY 4";
 
         public MatchSetup Setup;
+        public ulong DataHash;   // fingerprint of the GameData.txt it was recorded with
         public int EndTick;
         public readonly List<SimCommand> Commands = new List<SimCommand>();
         public readonly SortedDictionary<int, ulong> Checkpoints = new SortedDictionary<int, ulong>();
@@ -25,7 +26,7 @@ namespace Wasteland.Sim
         /// <summary>Captures everything that has happened in a world so far.</summary>
         public static Replay FromWorld(SimWorld world)
         {
-            var replay = new Replay { Setup = world.Setup, EndTick = world.Tick };
+            var replay = new Replay { Setup = world.Setup, DataHash = world.Data.Hash, EndTick = world.Tick };
             foreach (var c in world.ExecutedCommands) replay.Commands.Add(c.Clone());
             foreach (var kv in world.Checkpoints) replay.Checkpoints[kv.Key] = kv.Value;
             replay.Checkpoints[world.Tick] = world.ComputeHash();
@@ -34,10 +35,15 @@ namespace Wasteland.Sim
 
         // ---------- Playback / verification ----------
 
-        /// <summary>Creates a fresh world for this replay with every command already scheduled.</summary>
-        public SimWorld CreateWorld()
+        /// <summary>
+        /// Creates a fresh world for this replay with every command already scheduled.
+        /// Throws if the game data has changed since it was recorded, since it would play out differently.
+        /// </summary>
+        public SimWorld CreateWorld(GameData data)
         {
-            var world = new SimWorld(Setup);
+            if (DataHash != 0 && DataHash != data.Hash)
+                throw new InvalidOperationException("This replay was recorded with different game numbers (GameData.txt has changed since), so it can't be played back.");
+            var world = new SimWorld(Setup, data);
             foreach (var c in Commands) world.Enqueue(c.Clone());
             return world;
         }
@@ -57,10 +63,10 @@ namespace Wasteland.Sim
         }
 
         /// <summary>Runs the replay from scratch and compares every checkpoint hash.</summary>
-        public VerifyResult Verify()
+        public VerifyResult Verify(GameData data)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var world = CreateWorld();
+            var world = CreateWorld(data);
             var result = new VerifyResult { Match = true, FirstMismatchTick = -1 };
 
             if (Checkpoints.TryGetValue(0, out var startHash) && startHash != world.ComputeHash())
@@ -103,7 +109,7 @@ namespace Wasteland.Sim
             sb.AppendLine(Header);
             sb.AppendLine("seed " + Setup.Seed.ToString(inv));
             sb.AppendLine("map " + Setup.MapWidth.ToString(inv) + " " + Setup.MapHeight.ToString(inv));
-            sb.AppendLine("units " + Setup.UnitsPerPlayer.ToString(inv));
+            sb.AppendLine("data " + DataHash.ToString("X16", inv));
             sb.AppendLine("scenario " + ((int)Setup.Scenario).ToString(inv));
             sb.AppendLine("ticks " + EndTick.ToString(inv));
             foreach (var kv in Checkpoints) sb.AppendLine("hash " + kv.Key.ToString(inv) + " " + kv.Value.ToString("X16", inv));
@@ -118,7 +124,7 @@ namespace Wasteland.Sim
             string line = reader.ReadLine();
             if (line == null || !line.Trim().StartsWith("WASTELAND-REPLAY")) throw new FormatException("Not a Wasteland replay file.");
             if (line.Trim() != Header)
-                throw new FormatException("This replay was saved by an older version of the game (" + line.Trim() + "). Movement rules have changed since, so it can't be played back.");
+                throw new FormatException("This replay was saved by an older version of the game (" + line.Trim() + "). The game rules have changed since, so it can't be played back.");
 
             var replay = new Replay();
             while ((line = reader.ReadLine()) != null)
@@ -137,7 +143,7 @@ namespace Wasteland.Sim
                         replay.Setup.MapWidth = int.Parse(parts[0], inv);
                         replay.Setup.MapHeight = int.Parse(parts[1], inv);
                         break;
-                    case "units": replay.Setup.UnitsPerPlayer = int.Parse(parts[0], inv); break;
+                    case "data": replay.DataHash = ulong.Parse(parts[0], NumberStyles.HexNumber, inv); break;
                     case "scenario": replay.Setup.Scenario = (Scenario)int.Parse(parts[0], inv); break;
                     case "ticks": replay.EndTick = int.Parse(parts[0], inv); break;
                     case "hash":

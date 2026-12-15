@@ -45,9 +45,9 @@ namespace Wasteland.Sim
             return arrived;
         }
 
-        public static Report Run(int seed)
+        public static Report Run(GameData data, int seed)
         {
-            var world = new SimWorld(MatchSetup.CityCrossing(seed));
+            var world = new SimWorld(MatchSetup.CityCrossing(seed), data);
             var order = CreateOrder(world);
             order.Tick = 0;
             order.Sequence = 0;
@@ -73,7 +73,7 @@ namespace Wasteland.Sim
                 if (idle == total) { tickAll = world.Tick; break; }
             }
 
-            var verify = Replay.Parse(Replay.FromWorld(world).ToText()).Verify();
+            var verify = Replay.Parse(Replay.FromWorld(world).ToText()).Verify(data);
 
             var r = new Report
             {

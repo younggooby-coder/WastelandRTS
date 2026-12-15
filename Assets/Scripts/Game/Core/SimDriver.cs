@@ -19,10 +19,15 @@ namespace Wasteland
         const int MaxTicksPerFrame = 40;
 
         public SimWorld World { get; private set; }
+        public GameData Data { get; private set; }
         public Replay PlayingReplay { get; private set; }
         public bool IsReplay => PlayingReplay != null;
 
         public int LocalPlayer = 0;
+
+        /// <summary>Player 1 is played by the scripted opponent in sandbox matches (toggle in the debug panel).</summary>
+        public bool AiOpponent = true;
+        public ScriptedPlayer Opponent { get; private set; }
         public bool Paused;
         public float Speed = 1f;
 
@@ -41,23 +46,28 @@ namespace Wasteland
 
         static float TickSeconds => 1f / SimWorld.TicksPerSecond;
 
-        public void StartMatch(MatchSetup setup)
+        public void StartMatch(MatchSetup setup, GameData data)
         {
+            Data = data;
             PlayingReplay = null;
-            SetWorld(new SimWorld(setup));
+            SetWorld(new SimWorld(setup, data));
             GameLog.Write("New match, seed " + setup.Seed + ", map " + setup.MapWidth + "x" + setup.MapHeight);
         }
 
-        public void StartReplay(Replay replay)
+        public void StartReplay(Replay replay, GameData data)
         {
+            var world = replay.CreateWorld(data); // throws if the data has changed since it was recorded
+            Data = data;
             PlayingReplay = replay;
-            SetWorld(replay.CreateWorld());
+            SetWorld(world);
             GameLog.Write("Playing replay: seed " + replay.Setup.Seed + ", " + replay.EndTick + " ticks, " + replay.Commands.Count + " commands");
         }
 
         void SetWorld(SimWorld world)
         {
             World = world;
+            Opponent = null; // a new world gets a new opponent
+            UpdateOpponent();
             Array.Clear(sequence, 0, sequence.Length);
             accumulator = 0f;
             Alpha = 1f;
@@ -68,7 +78,8 @@ namespace Wasteland
         /// <summary>Sends a command into the simulation, scheduled InputDelayTicks ahead. Ignored during a replay.</summary>
         public void Issue(SimCommand command)
         {
-            if (World == null || IsReplay || command.UnitIds.Length == 0) return;
+            if (World == null || IsReplay) return;
+            if (command.UnitIds.Length == 0 && !command.IsBuildingCommand) return;
             command.Tick = World.Tick + InputDelayTicks;
             command.Sequence = sequence[command.Player]++;
             World.Enqueue(command);
@@ -94,9 +105,19 @@ namespace Wasteland
         }
 
         /// <summary>Advances exactly one tick (also used by the HUD's step button while paused).</summary>
+        /// <summary>Creates or removes the computer opponent to match AiOpponent.</summary>
+        public void UpdateOpponent()
+        {
+            bool want = AiOpponent && World != null && !IsReplay && World.Setup.Scenario == Scenario.Sandbox;
+            if (!want) { Opponent = null; return; }
+            if (Opponent == null || Opponent.Player != 1)
+                Opponent = new ScriptedPlayer(World, 1, 1000000) { AttackWaves = true };
+        }
+
         public void StepOnce()
         {
             tickWatch.Restart();
+            if (Opponent != null && !IsReplay && World.Winner < 0) Opponent.Update();
             World.Step();
             double ms = tickWatch.Elapsed.TotalMilliseconds;
             AverageTickMs = AverageTickMs <= 0 ? ms : AverageTickMs * 0.95 + ms * 0.05;

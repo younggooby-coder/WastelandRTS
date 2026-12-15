@@ -5,7 +5,7 @@ namespace Wasteland
 {
     /// <summary>
     /// Angled top-down RTS camera.
-    /// Arrow keys or the screen edge pan, scroll zooms, Q/E or middle-mouse drag rotate,
+    /// Arrow keys or the screen edge pan, scroll zooms, [ and ] or middle-mouse drag rotate,
     /// Home (or Space) jumps back to your start area.
     /// </summary>
     public class RtsCamera : MonoBehaviour
@@ -64,8 +64,8 @@ namespace Wasteland
                 if (keyboard.rightArrowKey.isPressed) pan.x += 1f;
                 if (keyboard.downArrowKey.isPressed) pan.z -= 1f;
                 if (keyboard.upArrowKey.isPressed) pan.z += 1f;
-                if (keyboard.qKey.isPressed) yaw += rotateSpeed * dt;
-                if (keyboard.eKey.isPressed) yaw -= rotateSpeed * dt;
+                if (keyboard.leftBracketKey.isPressed) yaw += rotateSpeed * dt;
+                if (keyboard.rightBracketKey.isPressed) yaw -= rotateSpeed * dt;
                 if (keyboard.homeKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame) focus = home;
             }
 

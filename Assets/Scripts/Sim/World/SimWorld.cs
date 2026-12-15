@@ -5,8 +5,8 @@ namespace Wasteland.Sim
 {
     public enum Scenario
     {
-        Sandbox = 0,       // a dozen units each, free play
-        CityCrossing = 1   // Phase 1 gate: 200 units on player 0 to send across the ruined city
+        Sandbox = 0,       // full bases: depository, windmill, refinery, workers, a few vehicles
+        CityCrossing = 1   // Phase 1 gate: 200 units on player 0 to send across the ruined city (no bases)
     }
 
     /// <summary>Everything needed to rebuild the same starting world on another machine or from a replay.</summary>
@@ -16,14 +16,14 @@ namespace Wasteland.Sim
         public int Seed;
         public int MapWidth;       // tiles
         public int MapHeight;      // tiles
-        public int UnitsPerPlayer; // sandbox only
         public Scenario Scenario;
 
-        public static MatchSetup Sandbox(int seed) =>
-            new MatchSetup { Seed = seed, MapWidth = 128, MapHeight = 128, UnitsPerPlayer = 12, Scenario = Scenario.Sandbox };
+        /// <summary>A sandbox match; size is the map's tiles per side (GameData [map] sandbox_size).</summary>
+        public static MatchSetup Sandbox(int seed, int size) =>
+            new MatchSetup { Seed = seed, MapWidth = size, MapHeight = size, Scenario = Scenario.Sandbox };
 
         public static MatchSetup CityCrossing(int seed) =>
-            new MatchSetup { Seed = seed, MapWidth = 128, MapHeight = 128, UnitsPerPlayer = 12, Scenario = Scenario.CityCrossing };
+            new MatchSetup { Seed = seed, MapWidth = 128, MapHeight = 128, Scenario = Scenario.CityCrossing };
     }
 
     /// <summary>Counters for testing and the debug panel. Part of the state hash.</summary>
@@ -35,9 +35,9 @@ namespace Wasteland.Sim
 
     /// <summary>
     /// The game rules. Advances in fixed ticks (TicksPerSecond), knows nothing about Unity, rendering or input,
-    /// and only changes through commands. Given the same MatchSetup and the same commands, every run produces
-    /// the same state on every machine - ComputeHash() is how that is checked.
-    /// Movement lives in SimWorld.Movement.cs.
+    /// and only changes through commands. Given the same MatchSetup, the same GameData and the same commands,
+    /// every run produces the same state on every machine - ComputeHash() is how that is checked.
+    /// Split across files: Movement (steering, crowds, walls), Economy (workers, buildings, pipes, networks).
     /// </summary>
     public sealed partial class SimWorld
     {
@@ -51,35 +51,53 @@ namespace Wasteland.Sim
         public const int CrossingUnitCount = 200;
 
         public readonly MatchSetup Setup;
+        public readonly GameData Data;
         public readonly MapGrid Map;
         public readonly Pathfinder Pathfinder;
         public readonly DeterministicRandom Random;
+        public readonly PlayerState[] Players = new PlayerState[PlayerCount];
         public WorldStats Stats;
 
         /// <summary>Number of ticks that have run. Tick N's commands run during the (N+1)th Step().</summary>
         public int Tick { get; private set; }
 
-        readonly List<SimUnit> units = new List<SimUnit>();         // always sorted by Id
+        readonly List<SimUnit> units = new List<SimUnit>();             // always sorted by Id
         readonly Dictionary<int, SimUnit> unitsById = new Dictionary<int, SimUnit>();
         readonly Dictionary<int, List<SimCommand>> pending = new Dictionary<int, List<SimCommand>>();
         readonly List<SimCommand> executed = new List<SimCommand>();
         readonly SortedDictionary<int, ulong> checkpoints = new SortedDictionary<int, ulong>();
         readonly SpatialGrid grid;
-        int nextUnitId = 1;
+        int nextEntityId = 1;   // units, buildings, resource nodes and pipe jobs share one id sequence
         int nextGroupId = 1;
 
         public IReadOnlyList<SimUnit> Units => units;
         public IReadOnlyList<SimCommand> ExecutedCommands => executed;
         public IReadOnlyDictionary<int, ulong> Checkpoints => checkpoints;
 
-        public SimWorld(MatchSetup setup)
+        public SimWorld(MatchSetup setup, GameData data)
         {
             Setup = setup;
-            Map = MapGrid.Generate(setup.Seed, setup.MapWidth, setup.MapHeight);
+            Data = data;
+            bool bases = setup.Scenario == Scenario.Sandbox;
+            var deposit = data.Source("gas_deposit");
+            Map = MapGrid.Generate(setup.Seed, setup.MapWidth, setup.MapHeight,
+                bases ? data.Start.FieldWrecks : 0, bases ? data.Start.ExpansionDeposits : 0, deposit.Width);
             Pathfinder = new Pathfinder(Map);
             Random = new DeterministicRandom(setup.Seed ^ 0x5EED);
             grid = new SpatialGrid(Map.WorldWidth, Map.WorldHeight);
-            SpawnStartingUnits();
+            pipeOwner = new int[Map.Width * Map.Height];
+            pipeProgress = new Fix[Map.Width * Map.Height];
+            buildingAt = new int[Map.Width * Map.Height];
+            tileNetwork = new int[Map.Width * Map.Height];
+            for (int i = 0; i < pipeOwner.Length; i++) pipeOwner[i] = -1;
+            for (int p = 0; p < PlayerCount; p++) Players[p] = new PlayerState(p, data.Resources.Count);
+
+            CreateResourceNodes();
+            if (bases) SetUpBases();
+            else SpawnCrossingArmy();
+            RebuildNetworks();
+            InitVision();
+
             checkpoints[0] = ComputeHash();
         }
 
@@ -87,32 +105,27 @@ namespace Wasteland.Sim
 
         public bool TryGetUnit(int id, out SimUnit unit) => unitsById.TryGetValue(id, out unit);
 
-        SimUnit Spawn(int owner, UnitArchetype type, FixVec2 position)
+        SimUnit SpawnUnit(int owner, UnitArchetype type, FixVec2 position)
         {
-            var unit = new SimUnit(nextUnitId++, owner, type, position);
+            var unit = new SimUnit(nextEntityId++, owner, type, position);
             units.Add(unit); // ids only grow, so the list stays sorted
             unitsById.Add(unit.Id, unit);
             return unit;
         }
 
-        void SpawnStartingUnits()
+        void SpawnCrossingArmy()
         {
-            for (int player = 0; player < PlayerCount; player++)
+            var bike = Data.Unit("scout_bike");
+            var truck = Data.Unit("gun_truck");
+            FixVec2 start = Map.StartPositions[0];
+            int cols = 1;
+            while (cols * cols < CrossingUnitCount) cols++;
+            Fix spacing = Fix.FromInt(2);
+            Fix half = spacing * (cols - 1) / 2;
+            for (int i = 0; i < CrossingUnitCount; i++)
             {
-                int count = Setup.Scenario != Scenario.CityCrossing ? Setup.UnitsPerPlayer
-                          : player == 0 ? CrossingUnitCount : 0; // crossing: nobody waiting at the far corner
-                FixVec2 start = Map.StartPositions[player];
-                int cols = 1;
-                while (cols * cols < count) cols++;
-                Fix spacing = Fix.FromInt(2);
-                Fix half = spacing * (cols - 1) / 2;
-
-                for (int i = 0; i < count; i++)
-                {
-                    var offset = new FixVec2(spacing * (i % cols) - half, spacing * (i / cols) - half);
-                    var type = i % 3 == 0 ? UnitArchetype.ScoutBike : UnitArchetype.GunTruck;
-                    Spawn(player, type, start + offset);
-                }
+                var offset = new FixVec2(spacing * (i % cols) - half, spacing * (i / cols) - half);
+                SpawnUnit(0, i % 3 == 0 ? bike : truck, start + offset);
             }
         }
 
@@ -158,16 +171,20 @@ namespace Wasteland.Sim
         {
             switch (command.Type)
             {
-                case CommandType.Move: IssueGroupOrder(command, OrderType.Move); break;
-                case CommandType.AttackMove: IssueGroupOrder(command, OrderType.AttackMove); break;
+                case CommandType.Move: IssueGroupOrder(OwnedUnits(command), command.Target, OrderType.Move, command.Queued); break;
+                case CommandType.AttackMove: IssueGroupOrder(OwnedUnits(command), command.Target, OrderType.AttackMove, command.Queued); break;
                 case CommandType.Stop:
-                    foreach (var unit in OwnedUnits(command))
-                    {
-                        unit.Orders.Clear();
-                        unit.Engaged = false;
-                        unit.StuckTicks = 0;
-                    }
+                    foreach (var unit in OwnedUnits(command)) ClearOrders(unit);
                     break;
+                case CommandType.Gather: OrderGather(command); break;
+                case CommandType.PlaceBuilding: PlaceBuilding(command); break;
+                case CommandType.BuildPipe: PlacePipe(command); break;
+                case CommandType.Construct: OrderConstruct(command); break;
+                case CommandType.Train: Train(command); break;
+                case CommandType.CancelTrain: CancelTrain(command); break;
+                case CommandType.SetRally: SetRally(command); break;
+                case CommandType.ReturnCargo: OrderReturnCargo(command); break;
+                case CommandType.Attack: OrderAttack(command); break;
             }
         }
 
@@ -180,21 +197,39 @@ namespace Wasteland.Sim
             return result;
         }
 
-        /// <summary>
-        /// Gives every unit in the command an order to the same goal tile (so they share one flow field),
-        /// each with its own spot in a loose square formation around the clicked point.
-        /// </summary>
-        void IssueGroupOrder(SimCommand command, OrderType type)
+        static void ClearOrders(SimUnit unit)
         {
-            var group = OwnedUnits(command);
+            unit.Orders.Clear();
+            unit.Engaged = false;
+            unit.Working = false;
+            unit.StuckTicks = 0;
+            unit.GatherProgress = Fix.Zero;
+            unit.UnloadProgress = Fix.Zero;
+            unit.TargetId = 0;
+            unit.HasGuard = false;
+        }
+
+        static void GiveOrder(SimUnit unit, UnitOrder order, bool queued)
+        {
+            if (!queued) ClearOrders(unit);
+            unit.Orders.Add(order);
+            unit.HasGuard = false; // it'll pick a new spot to guard when it next goes idle
+        }
+
+        /// <summary>
+        /// Gives every unit in the group an order to the same goal tile (so they share one flow field),
+        /// each with its own spot in a loose square formation around the target point.
+        /// </summary>
+        void IssueGroupOrder(List<SimUnit> group, FixVec2 target, OrderType type, bool queued)
+        {
             if (group.Count == 0) return;
 
-            Map.WorldToTile(command.Target, out int clickX, out int clickY);
+            Map.WorldToTile(target, out int clickX, out int clickY);
             if (!Pathfinder.NearestWalkable(clickX, clickY, out int goalX, out int goalY)) return;
             FlowField field = Pathfinder.GetField(goalX, goalY);
 
             // Clicked on a ruin: centre the formation on the open ground next to it instead.
-            FixVec2 center = goalX == clickX && goalY == clickY ? command.Target : Map.TileCenter(goalX, goalY);
+            FixVec2 center = goalX == clickX && goalY == clickY ? target : Map.TileCenter(goalX, goalY);
 
             int cols = 1;
             while (cols * cols < group.Count) cols++;
@@ -209,19 +244,10 @@ namespace Wasteland.Sim
                 Map.WorldToTile(slot, out int sx, out int sy);
                 if (!field.Reaches(sx, sy)) slot = Map.TileCenter(goalX, goalY);
 
-                var order = new UnitOrder
+                GiveOrder(group[i], new UnitOrder
                 {
                     Type = type, Target = slot, GoalX = goalX, GoalY = goalY, GroupId = groupId, GroupRadius = groupRadius
-                };
-
-                var unit = group[i];
-                if (!command.Queued)
-                {
-                    unit.Orders.Clear();
-                    unit.Engaged = false;
-                    unit.StuckTicks = 0;
-                }
-                unit.Orders.Add(order);
+                }, queued);
             }
         }
 
@@ -231,14 +257,18 @@ namespace Wasteland.Sim
         public void Step()
         {
             ExecutePendingCommands();
+            if (networksDirty) RebuildNetworks();
 
             foreach (var unit in units) unit.PreviousPosition = unit.Position;
             grid.Build(units);
 
-            UpdateEngagement();
+            UpdateCombat();
+            UpdateWorkers();
             MoveUnits();
             Separate();
             ResolveWallsAndProgress();
+            RemoveDead();
+            UpdateBuildings();
 
             Tick++;
             if (Tick % CheckpointInterval == 0) checkpoints[Tick] = ComputeHash();
@@ -255,9 +285,23 @@ namespace Wasteland.Sim
             ulong h = 14695981039346656037UL; // FNV-1a 64-bit
             Mix(ref h, Tick);
             Mix(ref h, (long)Random.State);
+            Mix(ref h, (long)Data.Hash);
+            Mix(ref h, nextEntityId);
             Mix(ref h, nextGroupId);
+            Mix(ref h, Map.Version);
             Mix(ref h, Stats.OrdersCompleted);
             Mix(ref h, Stats.OrdersAbandoned);
+            Mix(ref h, Winner);
+            foreach (bool d in Defeated) Mix(ref h, d ? 1 : 0);
+
+            foreach (var p in Players)
+            {
+                foreach (int v in p.Gathered) Mix(ref h, v);
+                foreach (int v in p.Spent) Mix(ref h, v);
+                Mix(ref h, p.UnitsTrained);
+                Mix(ref h, p.BuildingsCompleted);
+            }
+
             Mix(ref h, units.Count);
             foreach (var u in units)
             {
@@ -269,9 +313,21 @@ namespace Wasteland.Sim
                 Mix(ref h, u.Facing.X.Raw);
                 Mix(ref h, u.Facing.Y.Raw);
                 Mix(ref h, u.Engaged ? 1 : 0);
+                Mix(ref h, u.Working ? 1 : 0);
+                Mix(ref h, u.Cargo);
+                Mix(ref h, u.CargoType != null ? u.CargoType.Index + 1 : 0);
+                Mix(ref h, u.GatherProgress.Raw);
+                Mix(ref h, u.UnloadProgress.Raw);
                 Mix(ref h, u.TouchedArrivedGroupmate ? 1 : 0);
                 Mix(ref h, u.LastGroupId);
                 Mix(ref h, u.StuckTicks);
+                Mix(ref h, u.Hp.Raw);
+                Mix(ref h, u.Cooldown.Raw);
+                Mix(ref h, u.TargetId);
+                Mix(ref h, u.Chasing ? 1 : 0);
+                Mix(ref h, u.HasGuard ? 1 : 0);
+                Mix(ref h, u.GuardPosition.X.Raw);
+                Mix(ref h, u.GuardPosition.Y.Raw);
                 Mix(ref h, u.Orders.Count);
                 foreach (var o in u.Orders)
                 {
@@ -282,7 +338,55 @@ namespace Wasteland.Sim
                     Mix(ref h, o.GoalY);
                     Mix(ref h, o.GroupId);
                     Mix(ref h, o.GroupRadius.Raw);
+                    Mix(ref h, o.TargetId);
                 }
+            }
+
+            Mix(ref h, buildings.Count);
+            foreach (var b in buildings)
+            {
+                Mix(ref h, b.Id);
+                Mix(ref h, b.Owner);
+                Mix(ref h, b.Type.TypeId);
+                Mix(ref h, b.X);
+                Mix(ref h, b.Y);
+                Mix(ref h, b.BuildProgress.Raw);
+                Mix(ref h, b.IsComplete ? 1 : 0);
+                Mix(ref h, b.TrainProgress.Raw);
+                Mix(ref h, b.ProductionCarry.Raw);
+                Mix(ref h, b.HasRally ? 1 : 0);
+                Mix(ref h, b.Rally.X.Raw);
+                Mix(ref h, b.Rally.Y.Raw);
+                Mix(ref h, b.RallyNodeId);
+                Mix(ref h, b.NetworkId);
+                Mix(ref h, b.Hp.Raw);
+                Mix(ref h, b.Queue.Count);
+                foreach (var q in b.Queue) Mix(ref h, q.TypeId);
+                if (b.Store != null) foreach (int v in b.Store) Mix(ref h, v);
+            }
+
+            Mix(ref h, nodes.Count);
+            foreach (var n in nodes)
+            {
+                Mix(ref h, n.Id);
+                Mix(ref h, n.Amount);
+                Mix(ref h, n.Max);
+                Mix(ref h, n.OccupiedBy);
+            }
+
+            for (int i = 0; i < pipeOwner.Length; i++)
+            {
+                if (pipeOwner[i] < 0) continue;
+                Mix(ref h, i);
+                Mix(ref h, pipeOwner[i]);
+                Mix(ref h, pipeProgress[i].Raw);
+                Mix(ref h, pipeHp[i].Raw);
+            }
+            Mix(ref h, pipeJobs.Count);
+            foreach (var j in pipeJobs)
+            {
+                Mix(ref h, j.Id);
+                Mix(ref h, j.Tiles.Count);
             }
             return h;
         }

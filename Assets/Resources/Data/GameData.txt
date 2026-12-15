@@ -1,0 +1,246 @@
+# ============================================================================
+#  Wasteland RTS - game numbers
+#  Every gameplay number lives here, so balance changes never need code changes.
+#
+#  Format:   [section key]   then   name = value   lines.   '#' starts a comment.
+#  Decimals are fine (2.5). Times are in seconds, distances in world units
+#  (one map tile = 2 units), speeds in units per second.
+#  Costs list resources by key:   cost = 90 scrap, 25 gas
+#
+#  Replays remember a fingerprint of this file: a replay recorded with
+#  different numbers won't play back, because the game would come out differently.
+# ============================================================================
+
+
+# ----------------------------------------------------------------------------
+#  Map
+#  Bases sit 16 tiles in from opposite corners, so map size sets how far apart they are.
+#  For reference: up to Phase 2 the sandbox was 128 x 128 (bases 95 tiles apart on each
+#  axis, about 134 tiles / 269 world units corner to corner). 80 halves that.
+# ----------------------------------------------------------------------------
+
+[map]
+sandbox_size = 80          # tiles per side (at least 64)
+
+
+# ----------------------------------------------------------------------------
+#  Combat
+#  Damage per shot = weapon damage x bonus against the target's armor class, minus the
+#  target's armor, but never less than min_damage of the bonus damage. A unit standing next to
+#  a ruin or wreck is in cover and takes cover_reduction less. Ruined buildings block sight and
+#  shots. Whatever is destroyed leaves salvage: salvage_fraction of its scrap cost, as a scrap pile.
+# ----------------------------------------------------------------------------
+
+[combat]
+min_damage       = 0.25
+cover_reduction  = 0.25
+salvage_fraction = 0.5
+idle_leash       = 12      # idle units chase attackers this far, then walk back
+pipe_hp          = 60      # each tile of pipe
+
+
+# ----------------------------------------------------------------------------
+#  Resources
+#  Add a [resource ...] section to add a resource; the HUD shows it automatically.
+#  (A future faction could add e.g. [resource captives] here.)
+#  Resources are stored in depositories, and only buildings piped into the same
+#  network can spend them.
+# ----------------------------------------------------------------------------
+
+[resource scrap]
+name     = Scrap
+start    = 250             # in the starting depository
+color    = 0.82 0.66 0.42  # HUD colour (red green blue, 0-1)
+
+[resource gas]
+name     = Gas
+start    = 50
+color    = 0.45 0.78 0.42
+
+
+# ----------------------------------------------------------------------------
+#  Resource sources: things on the map that yield resources.
+#  harvest = workers:   workers fill up (carry, gather_time) and haul it to a depository.
+#  harvest = building:  a building (extractor = ...) must be built on top; it pipes the
+#                       resource into its network. amount = 0 means it never runs out.
+# ----------------------------------------------------------------------------
+
+[source wreck]
+name         = Wrecked vehicle
+resource     = scrap
+harvest      = workers
+blocks       = yes         # units drive around it (until it's emptied and disappears)
+amount       = 100         # scattered wrecks out on the map
+start_amount = 300         # the wrecks in the two fields beside every base
+carry        = 10
+gather_time  = 4
+
+[source salvage]
+name         = Salvage
+resource     = scrap
+harvest      = workers
+blocks       = no          # a heap of scrap where something was destroyed; units drive over it
+amount       = 0           # set by what was destroyed (salvage_fraction of its scrap cost)
+carry        = 10
+gather_time  = 3
+
+[source gas_deposit]
+name         = Gas deposit
+resource     = gas
+harvest      = building
+extractor    = refinery
+amount       = 0           # strategic point: never runs out
+size         = 3 x 3
+
+
+# ----------------------------------------------------------------------------
+#  Pipes: laid by workers between buildings. Everything joined by pipes (or
+#  touching) is one network, sharing power and stored resources.
+#  Units can drive over pipes.
+# ----------------------------------------------------------------------------
+
+[pipes]
+cost_per_tile       = 2 scrap
+build_time_per_tile = 0.75
+
+
+# ----------------------------------------------------------------------------
+#  Match start
+# ----------------------------------------------------------------------------
+
+[start]
+scavengers         = 5
+scout_bikes        = 1     # a little escort so attack-move has something to test
+gun_trucks         = 2
+windmills          = 1     # pre-built beside the depository, piped in
+refineries         = 1     # pre-built on the base's gas deposits (1 or 2), piped in
+field_wrecks       = 5     # wrecks per scrap field (two fields beside every base)
+expansion_deposits = 4     # gas deposits out by the ruins for expansions (placed in fair pairs)
+
+
+# ----------------------------------------------------------------------------
+#  Units
+#  cost / train_time: what the building that trains it charges its network.
+#  Workers (worker = yes) harvest the sources listed in 'harvests', and construct
+#  buildings and pipes.
+#  hp, armor, armor_class (light / vehicle / heavy / building), vision (world units).
+#  weapon: damage per shot, range, cooldown (seconds between shots), bonus_vs (multipliers by
+#  armor class; anything not listed is 1). No weapon_damage line = unarmed.
+# ----------------------------------------------------------------------------
+
+[unit scavenger]
+name           = Scavenger
+speed          = 6
+radius         = 0.6
+acquire_range  = 0             # never engages
+cost           = 50 scrap
+train_time     = 12
+worker         = yes
+harvests       = wreck, salvage
+build_rate     = 1             # construction seconds added per second of work
+hp             = 40
+armor          = 0
+armor_class    = light
+vision         = 18
+
+[unit scout_bike]
+name           = Scout bike
+speed          = 9
+radius         = 0.5
+acquire_range  = 12
+cost           = 30 scrap, 15 gas
+train_time     = 15
+hp             = 55
+armor          = 0
+armor_class    = light
+vision         = 26            # scouts see far
+weapon_damage  = 5
+weapon_range   = 9
+weapon_cooldown = 0.5
+bonus_vs       = light 1.5, vehicle 0.6, building 0.4
+
+[unit gun_truck]
+name           = Gun truck
+speed          = 5.5
+radius         = 0.9
+acquire_range  = 10
+cost           = 50 scrap, 25 gas
+train_time     = 20
+hp             = 140
+armor          = 2
+armor_class    = vehicle
+vision         = 20
+weapon_damage  = 12
+weapon_range   = 11
+weapon_cooldown = 1
+bonus_vs       = vehicle 1.25, building 0.75
+
+
+# ----------------------------------------------------------------------------
+#  Buildings
+#  size: footprint in tiles (width x height). build_time: seconds for one worker;
+#  more workers build faster.
+#  power: supply adds to the network, demand uses it. A building with demand only
+#  works when its network has power; with less supply than demand, it works at
+#  supply / demand speed.
+#  drop_off: resources workers can deliver here (stored here for the network).
+#  Unloading is slower when the depository's network is short of power.
+#  built_on: must be placed exactly on that source. produces: per second, into the network.
+#  hp, armor and vision as for units (armor_class is always building).
+#  A player whose last depository is destroyed loses the match.
+# ----------------------------------------------------------------------------
+
+[building depository]
+name           = Depository
+size           = 4 x 4
+cost           = 400 scrap
+build_time     = 60
+power_supply   = 0
+power_demand   = 2
+drop_off       = scrap, gas
+hp             = 1500
+armor          = 4
+vision         = 24
+unload_time          = 1      # seconds for a worker to unload, with full power
+unpowered_unload_time = 1.5   # ... with no power (partial power falls in between)
+trains         = scavenger
+hotkey         = D
+
+[building windmill]
+name           = Windmill
+size           = 2 x 2
+cost           = 75 scrap
+build_time     = 15
+power_supply   = 10            # enough for a depository (2), a refinery (3) and a garage (4)
+power_demand   = 0
+hp             = 300
+armor          = 1
+vision         = 14
+hotkey         = W
+
+[building refinery]
+name           = Gas refinery
+size           = 3 x 3
+cost           = 125 scrap
+build_time     = 25
+power_supply   = 0
+power_demand   = 3
+built_on       = gas_deposit
+produces       = 1.25 gas
+hp             = 600
+armor          = 3
+vision         = 16
+hotkey         = R
+
+[building garage]
+name           = Garage
+size           = 4 x 3
+cost           = 150 scrap
+build_time     = 30
+power_supply   = 0
+power_demand   = 4
+trains         = scout_bike, gun_truck
+hp             = 800
+armor          = 3
+vision         = 16
+hotkey         = G

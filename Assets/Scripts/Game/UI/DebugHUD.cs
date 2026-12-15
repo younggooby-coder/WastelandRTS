@@ -9,7 +9,8 @@ namespace Wasteland
     /// <summary>
     /// Developer panel: tick, state hash and timing, pause and speed, pathfinding stats, control groups,
     /// the determinism tools, and the live Phase 1 gate (200 units cross the city, with the lowest fps seen).
-    /// P pauses, period steps one tick while paused, +/- change speed, F1 hides the panel.
+    /// F2 (or Pause) pauses, period steps one tick while paused, +/- change speed, F1 hides the panel.
+    /// It sits in the top-right corner, out of the way of the economy HUD.
     /// </summary>
     public class DebugHUD : MonoBehaviour
     {
@@ -17,7 +18,7 @@ namespace Wasteland
         public SelectionController selection;
         public GameBootstrap bootstrap;
 
-        static Rect panel = new Rect(10f, 10f, 360f, 560f);
+        static Rect panel = new Rect(0f, 46f, 360f, 640f);
         static bool visible = true;
 
         string status = "";
@@ -58,7 +59,7 @@ namespace Wasteland
             var k = Keyboard.current;
             if (k == null) return;
             if (k.f1Key.wasPressedThisFrame) visible = !visible;
-            if (k.pKey.wasPressedThisFrame) driver.Paused = !driver.Paused;
+            if (k.f2Key.wasPressedThisFrame || k.pauseKey.wasPressedThisFrame) driver.Paused = !driver.Paused;
             if (k.periodKey.wasPressedThisFrame && driver.Paused) driver.StepOnce();
             if (k.equalsKey.wasPressedThisFrame || k.numpadPlusKey.wasPressedThisFrame) ChangeSpeed(+1);
             if (k.minusKey.wasPressedThisFrame || k.numpadMinusKey.wasPressedThisFrame) ChangeSpeed(-1);
@@ -112,13 +113,14 @@ namespace Wasteland
             if (!visible || driver.World == null) return;
             MakeStyles();
             var world = driver.World;
+            panel.x = Screen.width - panel.width - 10f;
 
             GUI.color = new Color(0f, 0f, 0f, 0.72f);
             GUI.DrawTexture(panel, Texture2D.whiteTexture);
             GUI.color = Color.white;
 
             GUILayout.BeginArea(new Rect(panel.x + 10f, panel.y + 8f, panel.width - 20f, panel.height - 16f));
-            GUILayout.Label("WASTELAND RTS  ·  Phase 1 sandbox", header);
+            GUILayout.Label("WASTELAND RTS  ·  Phase 3 sandbox  (F1 hides)", header);
             GUILayout.Label(driver.IsReplay
                 ? "REPLAY  ·  tick " + world.Tick + " / " + driver.PlayingReplay.EndTick
                 : "LIVE  ·  controlling player " + driver.LocalPlayer + " (Tab to switch)", label);
@@ -135,7 +137,7 @@ namespace Wasteland
 
             GUILayout.Space(6f);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(driver.Paused ? "Resume (P)" : "Pause (P)")) driver.Paused = !driver.Paused;
+            if (GUILayout.Button(driver.Paused ? "Resume (F2)" : "Pause (F2)")) driver.Paused = !driver.Paused;
             GUI.enabled = driver.Paused;
             if (GUILayout.Button("Step (.)")) driver.StepOnce();
             GUI.enabled = true;
@@ -148,6 +150,16 @@ namespace Wasteland
             GUILayout.EndHorizontal();
 
             GUILayout.Space(6f);
+            GUILayout.Label("Match", header);
+            GUILayout.BeginHorizontal();
+            bool ai = GUILayout.Toggle(driver.AiOpponent, " Computer opponent (player 1)");
+            if (ai != driver.AiOpponent) { driver.AiOpponent = ai; driver.UpdateOpponent(); }
+            FogView.ShowFog = GUILayout.Toggle(FogView.ShowFog, " Fog");
+            GUILayout.EndHorizontal();
+            if (driver.Opponent != null) GUILayout.Label("Opponent: " + driver.Opponent.WavesSent + " attack waves sent", small);
+            if (world.Winner >= 0) GUILayout.Label("Match over: player " + world.Winner + " won.", label);
+
+            GUILayout.Space(4f);
             GUILayout.Label("Phase 1 gate", header);
             if (GUILayout.Button(crossingRunning ? "Crossing in progress..." : "Run: 200 units cross the city")) StartCrossing();
 
@@ -166,9 +178,9 @@ namespace Wasteland
             GUILayout.Space(6f);
             GUILayout.Label(status, small);
             GUILayout.FlexibleSpace();
-            GUILayout.Label("Drag/click select · double-click: same type · right-click move · A+click attack-move · " +
-                            "Shift queues · S stop · Ctrl+1-9 group, 1-9 select (twice: jump) · Ctrl+A all\n" +
-                            "Arrows/edge pan · scroll zoom · Q/E rotate · Space home · F1 hide", small);
+            GUILayout.Label("Drag/click select · double-click: same type · right-click move/gather/build · A attack-move · " +
+                            "Shift queues · S stop · Ctrl+1-9 group · F idle worker\n" +
+                            "Arrows/edge pan · scroll zoom · [ ] rotate · Space home", small);
             GUILayout.EndArea();
         }
 
@@ -191,7 +203,7 @@ namespace Wasteland
 
         void VerifyCurrent()
         {
-            var result = Replay.FromWorld(driver.World).Verify();
+            var result = Replay.FromWorld(driver.World).Verify(driver.Data);
             status = result.ToString();
             GameLog.Write("Verify: " + status);
         }
@@ -218,15 +230,15 @@ namespace Wasteland
                 if (files.Length == 0) { status = "No replays saved yet."; return; }
                 Array.Sort(files);
                 string file = files[files.Length - 1];
-                driver.StartReplay(Replay.Parse(File.ReadAllText(file)));
+                driver.StartReplay(Replay.Parse(File.ReadAllText(file)), bootstrap.Data);
                 status = "Playing " + Path.GetFileName(file) + ". The game pauses if it ever stops matching.";
             }
-            catch (Exception e) { status = "Couldn't load replay: " + e.Message; }
+            catch (Exception e) { status = "Couldn't play replay: " + e.Message; }
         }
 
         void StressTest()
         {
-            var report = DeterminismTest.Run(UnityEngine.Random.Range(1, int.MaxValue), 600, 6);
+            var report = DeterminismTest.Run(driver.Data, UnityEngine.Random.Range(1, int.MaxValue), 600, 6);
             status = report.Summary;
             GameLog.Write("Stress test: " + report.Summary);
         }

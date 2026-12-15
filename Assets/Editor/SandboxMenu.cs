@@ -1,3 +1,4 @@
+using System.IO;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -40,12 +41,14 @@ namespace Wasteland.EditorTools
         [MenuItem("RTS/Run Determinism Test", priority = 41)]
         public static void RunDeterminismTest()
         {
+            var data = LoadData();
+            if (data == null) return;
             int[] seeds = { 1, 4242, 987654 };
             bool allPassed = true;
             for (int i = 0; i < seeds.Length; i++)
             {
                 EditorUtility.DisplayProgressBar("Determinism test", "Seed " + seeds[i], i / (float)seeds.Length);
-                var report = DeterminismTest.Run(seeds[i], 600, 6);
+                var report = DeterminismTest.Run(data, seeds[i], 600, 6);
                 allPassed &= report.Passed;
                 if (report.Passed) Debug.Log("[RTS] " + report.Summary);
                 else Debug.LogError("[RTS] " + report.Summary);
@@ -64,12 +67,14 @@ namespace Wasteland.EditorTools
         [MenuItem("RTS/Run Pathing Gate Test (200 units)", priority = 42)]
         public static void RunCrossingTest()
         {
+            var data = LoadData();
+            if (data == null) return;
             int[] seeds = { 1, 2, 3 };
             bool allPassed = true;
             for (int i = 0; i < seeds.Length; i++)
             {
                 EditorUtility.DisplayProgressBar("Pathing gate test", "Map seed " + seeds[i] + ": 200 units crossing the city", i / (float)seeds.Length);
-                var report = CityCrossingTest.Run(seeds[i]);
+                var report = CityCrossingTest.Run(data, seeds[i]);
                 allPassed &= report.Passed;
                 if (report.Passed) Debug.Log("[RTS] " + report.Summary);
                 else Debug.LogError("[RTS] " + report.Summary);
@@ -78,6 +83,40 @@ namespace Wasteland.EditorTools
             EditorUtility.DisplayDialog("Pathing gate test",
                 allPassed ? "PASSED on all three maps: every unit arrived, none gave up, the sim stayed inside its time budget and replays matched. Details are in the Console."
                           : "FAILED on at least one map. See the Console for which part.", "OK");
+        }
+
+        /// <summary>
+        /// The Phase 2 gate: both players run the same scripted build order for 10 minutes on a mirrored start.
+        /// Writes a readable timeline (every 30 s: stored and gathered resources, workers, vehicles, buildings,
+        /// power) to Logs/EconomyReport.txt and the same numbers to Logs/EconomyReport.csv for a spreadsheet.
+        /// </summary>
+        [MenuItem("RTS/Run Economy Test (10 minutes)", priority = 43)]
+        public static void RunEconomyTest()
+        {
+            var data = LoadData();
+            if (data == null) return;
+
+            EditorUtility.DisplayProgressBar("Economy test", "Two scripted players, 10 minutes of game time...", 0.3f);
+            EconomyTest.Report report;
+            try { report = EconomyTest.Run(data, 1); }
+            finally { EditorUtility.ClearProgressBar(); }
+
+            string logs = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Logs");
+            Directory.CreateDirectory(logs);
+            File.WriteAllText(Path.Combine(logs, "EconomyReport.txt"), report.Summary + "\n\n" + report.Timeline);
+            File.WriteAllText(Path.Combine(logs, "EconomyReport.csv"), report.Csv);
+
+            if (report.Passed) Debug.Log("[RTS] " + report.Summary + "\n\n" + report.Timeline);
+            else Debug.LogError("[RTS] " + report.Summary + "\n\n" + report.Timeline);
+            EditorUtility.DisplayDialog("Economy test",
+                (report.Passed ? "PASSED. " : "FAILED. ") + "The full timeline is in Logs/EconomyReport.txt (and .csv for a spreadsheet).\n\n" + report.Summary, "OK");
+        }
+
+        static GameData LoadData()
+        {
+            var data = GameDataLoader.Load();
+            if (data == null) EditorUtility.DisplayDialog("Game data", "GameData.txt couldn't be read:\n\n" + GameDataLoader.LastError, "OK");
+            return data;
         }
     }
 }

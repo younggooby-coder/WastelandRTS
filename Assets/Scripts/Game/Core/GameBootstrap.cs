@@ -12,15 +12,27 @@ namespace Wasteland
         [Tooltip("Map seed. 0 = a different map every time you press Play.")]
         public int seed = 0;
 
-        [Range(64, 256)] public int mapTiles = 128;
-        [Range(1, 60)] public int unitsPerPlayer = 12;
+        [Tooltip("Sandbox map size in tiles. 0 = use [map] sandbox_size from the data file.")]
+        public int mapTiles = 0;
 
         SimDriver driver;
         RtsCamera rtsCamera;
+        GameData data;
+
+        public GameData Data => data;
 
         void Awake()
         {
             Application.targetFrameRate = 120;
+
+            data = GameDataLoader.Load();
+            if (data == null)
+            {
+                // Nothing can run without the numbers; the HUD shows what's wrong with the file.
+                gameObject.AddComponent<DataErrorScreen>();
+                enabled = false;
+                return;
+            }
 
             driver = gameObject.AddComponent<SimDriver>();
             var worldView = gameObject.AddComponent<WorldView>();
@@ -40,6 +52,15 @@ namespace Wasteland
             hud.selection = selection;
             hud.bootstrap = this;
 
+            gameObject.AddComponent<FogView>().driver = driver;
+            gameObject.AddComponent<EffectsView>().driver = driver;
+
+            var economyHud = gameObject.AddComponent<EconomyHUD>();
+            economyHud.driver = driver;
+            economyHud.selection = selection;
+            economyHud.worldView = worldView;
+            economyHud.cam = cam;
+
             driver.WorldChanged += OnWorldChanged;
             StartNewMatch(seed);
         }
@@ -47,12 +68,10 @@ namespace Wasteland
         public void StartNewMatch(int matchSeed, Scenario scenario = Scenario.Sandbox)
         {
             if (matchSeed == 0) matchSeed = Random.Range(1, 1000000);
-            var setup = scenario == Scenario.CityCrossing ? MatchSetup.CityCrossing(matchSeed) : MatchSetup.Sandbox(matchSeed);
-            setup.MapWidth = mapTiles;
-            setup.MapHeight = mapTiles;
-            setup.UnitsPerPlayer = unitsPerPlayer;
+            int size = mapTiles > 0 ? Mathf.Clamp(mapTiles, 64, 256) : data.Map.SandboxSize;
+            var setup = scenario == Scenario.CityCrossing ? MatchSetup.CityCrossing(matchSeed) : MatchSetup.Sandbox(matchSeed, size);
             driver.LocalPlayer = 0;
-            driver.StartMatch(setup);
+            driver.StartMatch(setup, data);
         }
 
         /// <summary>
@@ -119,6 +138,19 @@ namespace Wasteland
             sun.intensity = 1.25f;
             sun.shadows = LightShadows.Soft;
             sun.transform.rotation = Quaternion.Euler(38f, -35f, 0f);
+        }
+    }
+
+    /// <summary>Shown instead of the game when GameData.txt can't be read.</summary>
+    public class DataErrorScreen : MonoBehaviour
+    {
+        void OnGUI()
+        {
+            var style = new GUIStyle(GUI.skin.label) { fontSize = 16, wordWrap = true };
+            style.normal.textColor = new Color(1f, 0.55f, 0.45f);
+            GUI.Label(new Rect(40f, 40f, Screen.width - 80f, 200f),
+                "The game data file has a problem, so the match can't start:\n\n" + GameDataLoader.LastError +
+                "\n\nFix it in Assets/Resources/Data/GameData.txt and press Play again.", style);
         }
     }
 }
