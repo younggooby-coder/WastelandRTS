@@ -61,6 +61,9 @@ namespace Wasteland
             if (pipes != null) pipes.Destroy();
             views.Clear();
             nodeViews.Clear();
+            ruinsUnderFog.Clear();
+            fogStamp = -1;
+            fogNodeCount = -1;
             buildingViews.Clear();
 
             mapRoot = new GameObject("Map").transform;
@@ -81,6 +84,52 @@ namespace Wasteland
             SyncNodes();
             SyncBuildings();
             pipes.Sync(driver.World, driver.LocalPlayer);
+            UpdateFogHiding(driver.World);
+        }
+
+        // ---------- True fog of war ----------
+        // Unexplored ground is solid black, but ruined buildings stand taller than the fog sheet and resource
+        // spots would give the map away, so each is hidden until the local player has explored any tile it covers
+        // (then it stays, as remembered terrain). Units and buildings hide themselves by what's visible now.
+
+        class FogHidden { public GameObject Go; public int X, Y, W, H; }
+        readonly List<FogHidden> ruinsUnderFog = new List<FogHidden>();
+        int fogStamp = -1, fogPlayer = -1;
+        bool fogWasOn;
+
+        void UpdateFogHiding(SimWorld world)
+        {
+            bool fogOn = FogView.ShowFog && world.Setup.Scenario == Scenario.Sandbox;
+            bool nodesChanged = nodeViews.Count != fogNodeCount;
+            if (world.VisionStamp == fogStamp && driver.LocalPlayer == fogPlayer && fogOn == fogWasOn && !nodesChanged) return;
+            fogStamp = world.VisionStamp;
+            fogPlayer = driver.LocalPlayer;
+            fogWasOn = fogOn;
+            fogNodeCount = nodeViews.Count;
+            int me = driver.LocalPlayer;
+            foreach (var h in ruinsUnderFog)
+            {
+                if (h.Go == null) continue;
+                bool show = !fogOn || Explored(world, me, h.X, h.Y, h.W, h.H);
+                if (h.Go.activeSelf != show) h.Go.SetActive(show);
+            }
+            foreach (var view in nodeViews.Values)
+            {
+                if (view == null) continue;
+                var n = view.Node;
+                bool show = !fogOn || Explored(world, me, n.X, n.Y, n.Width, n.Height);
+                if (view.gameObject.activeSelf != show) view.gameObject.SetActive(show);
+            }
+        }
+
+        int fogNodeCount = -1;
+
+        static bool Explored(SimWorld world, int player, int x, int y, int w, int h)
+        {
+            for (int i = x; i < x + w; i++)
+                for (int j = y; j < y + h; j++)
+                    if (world.Map.InBounds(i, j) && world.IsExplored(player, i, j)) return true;
+            return false;
         }
 
         void SyncNodes()
@@ -91,6 +140,11 @@ namespace Wasteland
                 if (!nodeViews.TryGetValue(node.Id, out var view))
                 {
                     view = NodeView.Create(node, world.Map, nodeRoot);
+                    if (node.Type.Key == "ruin") view.gameObject.AddComponent<XRayOccluderMark>(); // units behind ruins show through
+                    // Strategic sites have low ground pieces (stains, the oil pool): lift them just above the map's
+                    // ash patches and old streets (which reach ~2 cm) so those can never cover part of a site.
+                    if (node.Type.Key == "gas_deposit" || node.Type.Key == "iron_site")
+                        view.transform.position += Vector3.up * 0.035f;
                     nodeViews.Add(node.Id, view);
                 }
                 view.Refresh();
@@ -113,6 +167,7 @@ namespace Wasteland
                 if (!buildingViews.TryGetValue(b.Id, out var view))
                 {
                     view = BuildingView.Create(b, world, buildingRoot);
+                    view.gameObject.AddComponent<XRayOccluderMark>(); // units behind it show through as silhouettes
                     buildingViews.Add(b.Id, view);
                 }
                 view.Refresh(driver.LocalPlayer);
@@ -135,7 +190,14 @@ namespace Wasteland
 
             foreach (var unit in world.Units)
                 if (!views.ContainsKey(unit.Id))
-                    views.Add(unit.Id, UnitView.Create(unit, driver, unitRoot));
+                {
+                    var uv = UnitView.Create(unit, driver, unitRoot);
+                    var xray = uv.gameObject.AddComponent<XRayUnit>(); // silhouette when hidden behind a building
+                    xray.Model = uv.transform.Find("Body");
+                    xray.Owner = unit.Owner;
+                    xray.LocalPlayer = driver.LocalPlayer;
+                    views.Add(unit.Id, uv);
+                }
 
             if (views.Count == world.Units.Count) return;
             stale.Clear();
@@ -156,20 +218,27 @@ namespace Wasteland
             float tile = MapGrid.TileSize.ToFloat();
             float w = map.WorldWidth.ToFloat(), h = map.WorldHeight.ToFloat();
 
-            // Ground (top surface at y = 0) with a skirt so the edge doesn't look paper thin.
-            Visuals.Shape(PrimitiveType.Cube, mapRoot, "Ground", new Vector3(w / 2f, -1f, h / 2f), new Vector3(w + 40f, 2f, h + 40f), Dust);
+            TerrainShape.Ensure(map);
+            bool hills = !TerrainShape.IsFlat;
+
+            // Ground (top surface at y = 0) with a skirt so the edge doesn't look paper thin. With hills, the terrain
+            // mesh is the surface and this only shows round the edge, a hair lower so the two never flicker.
+            Visuals.Shape(PrimitiveType.Cube, mapRoot, "Ground", new Vector3(w / 2f, hills ? -1.05f : -1f, h / 2f), new Vector3(w + 40f, 2f, h + 40f), Dust);
+            TerrainCollider = null;
+            if (hills) BuildTerrain(map, rng);
 
             // Ash and scorch patches.
             for (int i = 0; i < 40; i++)
             {
                 float size = 6f + (float)rng.NextDouble() * 22f;
                 var p = new Vector3((float)rng.NextDouble() * w, 0.005f + i * 0.0004f, (float)rng.NextDouble() * h);
+                if (hills && NearHill(map, p, size * 0.6f + tile)) continue; // only on the valley floor
                 var patch = Visuals.Shape(PrimitiveType.Cylinder, mapRoot, "Ash", p, new Vector3(size, 0.005f, size * (0.6f + (float)rng.NextDouble() * 0.8f)), Ash);
                 patch.transform.rotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 180f, 0f);
             }
 
-            // Old streets through the city: cracked asphalt on the lines between city lots.
-            float lot = MapGrid.LotSize * tile;
+            // Old streets through the city: cracked asphalt on the lines between city lots (the Ruins map only).
+            float lot = hills ? float.MaxValue : MapGrid.LotSize * tile;
             float cityHalf = w * 0.3f + lot;
             float cx = w / 2f, cz = h / 2f;
             for (float s = lot; s < w; s += lot)
@@ -180,9 +249,7 @@ namespace Wasteland
                     Visuals.Shape(PrimitiveType.Cube, mapRoot, "Street EW", new Vector3(cx, 0.012f, s + tile), new Vector3(cityHalf * 2f, 0.02f, tile * 2f), Asphalt);
             }
 
-            // Ruined buildings. Wrecks and gas deposits are resource nodes, drawn by NodeView.
-            foreach (var ruin in map.Ruins)
-                if (ruin.Kind == RuinKind.Building) BuildRuin(ruin, tile, rng);
+            // Ruined buildings, wrecks and gas deposits are all resource nodes now, drawn by NodeView.
 
             // Start areas: a faint pad in each player's colour.
             for (int i = 0; i < map.StartPositions.Count; i++)
@@ -194,39 +261,82 @@ namespace Wasteland
             StaticBatchingUtility.Combine(mapRoot.gameObject);
         }
 
-        void BuildRuin(Ruin r, float tile, System.Random rng)
+        static bool NearHill(MapGrid map, Vector3 p, float radius)
         {
-            Color color = Concrete[r.Variant % Concrete.Length];
-            float sx = r.W * tile, sz = r.H * tile;
-            var center = new Vector3(r.X * tile + sx / 2f, 0f, r.Y * tile + sz / 2f);
-            float height = r.Floors * 3f;
-
-            var root = new GameObject("Ruin").transform;
-            root.SetParent(mapRoot, false);
-            root.position = center;
-
-            // Main shell, slightly inset from its tiles so the blocked area reads clearly.
-            Visuals.Shape(PrimitiveType.Cube, root, "Shell", new Vector3(0f, height / 2f, 0f), new Vector3(sx - 0.4f, height, sz - 0.4f), color);
-
-            // A broken upper storey on one side, so the roofline isn't flat.
-            if (r.Floors > 1 && rng.NextDouble() < 0.7)
-            {
-                float part = 0.35f + (float)rng.NextDouble() * 0.4f;
-                float extra = 1.5f + (float)rng.NextDouble() * 3f;
-                Visuals.Shape(PrimitiveType.Cube, root, "Broken floor",
-                    new Vector3((1f - part) * sx * 0.5f * (rng.NextDouble() < 0.5 ? -1f : 1f), height + extra / 2f, 0f),
-                    new Vector3((sx - 0.4f) * part, extra, (sz - 0.4f) * (0.5f + (float)rng.NextDouble() * 0.4f)), color * 0.92f);
-            }
-
-            // Rubble heaped against the walls.
-            int rubble = 2 + rng.Next(4);
-            for (int i = 0; i < rubble; i++)
-            {
-                float size = 0.6f + (float)rng.NextDouble() * 1.4f;
-                var p = new Vector3(((float)rng.NextDouble() - 0.5f) * sx, size * 0.3f, ((float)rng.NextDouble() - 0.5f) * sz);
-                var chunk = Visuals.Shape(PrimitiveType.Cube, root, "Rubble", p, new Vector3(size, size * 0.6f, size * 0.8f), color * 0.8f);
-                chunk.transform.rotation = Quaternion.Euler((float)rng.NextDouble() * 30f, (float)rng.NextDouble() * 360f, (float)rng.NextDouble() * 30f);
-            }
+            float tile = MapGrid.TileSize.ToFloat();
+            for (float dz = -radius; dz <= radius; dz += tile)
+                for (float dx = -radius; dx <= radius; dx += tile)
+                    if (map.IsHill(Mathf.FloorToInt((p.x + dx) / tile), Mathf.FloorToInt((p.z + dz) / tile))) return true;
+            return false;
         }
+
+        /// <summary>The terrain under the mouse (hills), for clicks; null on flat maps.</summary>
+        public static MeshCollider TerrainCollider { get; private set; }
+
+        static readonly Color HillLow = new Color(0.4f, 0.31f, 0.23f);
+        static readonly Color HillHigh = new Color(0.66f, 0.55f, 0.42f);
+
+        /// <summary>
+        /// The hills: one mesh over the whole map with a corner at every tile corner (heights from TerrainShape),
+        /// coloured by a small texture - one pixel per tile, dusty valley floor, darker rock low on the hills,
+        /// paler sun-bleached tops - smoothed by bilinear filtering and shaded by the light on the slopes.
+        /// </summary>
+        void BuildTerrain(MapGrid map, System.Random rng)
+        {
+            float tile = MapGrid.TileSize.ToFloat();
+            int cols = TerrainShape.Columns, rows = TerrainShape.Rows;
+            var verts = new Vector3[cols * rows];
+            var uvs = new Vector2[cols * rows];
+            for (int vy = 0; vy < rows; vy++)
+                for (int vx = 0; vx < cols; vx++)
+                {
+                    int i = vy * cols + vx;
+                    verts[i] = new Vector3(vx * tile, TerrainShape.CornerHeight(vx, vy), vy * tile);
+                    uvs[i] = new Vector2(vx / (float)(cols - 1), vy / (float)(rows - 1));
+                }
+            var tris = new int[(cols - 1) * (rows - 1) * 6];
+            int t = 0;
+            for (int vy = 0; vy < rows - 1; vy++)
+                for (int vx = 0; vx < cols - 1; vx++)
+                {
+                    int a = vy * cols + vx, b = a + 1, c = a + cols, d = c + 1;
+                    tris[t++] = a; tris[t++] = c; tris[t++] = b;
+                    tris[t++] = b; tris[t++] = c; tris[t++] = d;
+                }
+            var mesh = new Mesh { name = "Terrain", indexFormat = verts.Length > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16 };
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+
+            var tex = new Texture2D(map.Width, map.Height, TextureFormat.RGBA32, true) { filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Clamp };
+            var px = new Color[map.Width * map.Height];
+            for (int y = 0; y < map.Height; y++)
+                for (int x = 0; x < map.Width; x++)
+                {
+                    // Coloured by how high the ground actually is here (the first hill tiles along a valley edge
+                    // can still be flat), blending from the dusty floor into rock and up to pale tops.
+                    float hAvg = (TerrainShape.CornerHeight(x, y) + TerrainShape.CornerHeight(x + 1, y) +
+                                  TerrainShape.CornerHeight(x, y + 1) + TerrainShape.CornerHeight(x + 1, y + 1)) / 4f;
+                    float top = MapGrid.MaxElevation * TerrainShape.LevelHeight;
+                    float jitter = (float)rng.NextDouble() * 0.06f - 0.03f;
+                    Color rock = Color.Lerp(HillLow, HillHigh, Mathf.Clamp01(hAvg / top));
+                    Color c = Color.Lerp(Dust, rock, Mathf.Clamp01(hAvg / 1.5f));
+                    px[y * map.Width + x] = new Color(c.r + jitter, c.g + jitter, c.b + jitter * 0.8f);
+                }
+            tex.SetPixels(px);
+            tex.Apply(true);
+
+            var go = new GameObject("Terrain");
+            go.transform.SetParent(mapRoot, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mat = new Material(Visuals.MakeMaterial(Color.white)) { mainTexture = tex };
+            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
+            go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+            TerrainCollider = go.AddComponent<MeshCollider>();
+            TerrainCollider.sharedMesh = mesh;
+        }
+
     }
 }

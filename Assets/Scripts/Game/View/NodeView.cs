@@ -4,9 +4,9 @@ using Wasteland.Sim;
 namespace Wasteland
 {
     /// <summary>
-    /// A resource node on the map. Wrecks shrink and sink as they're emptied, so a worked-out field is readable
-    /// at a glance. Gas deposits are a stained pad with a rusted wellhead, and the wellhead hides once a
-    /// refinery is built on top.
+    /// A resource node on the map. Wrecks come in size tiers and many kinds, and lose pieces in steps as they're
+    /// emptied, so a worked-out field is readable at a glance. Iron sites and gas deposits (SiteModels) keep their
+    /// ground staining but hide their detail once a building stands on them.
     /// </summary>
     public class NodeView : MonoBehaviour
     {
@@ -15,14 +15,15 @@ namespace Wasteland
         Transform body;
         GameObject wellhead;
         GameObject selectionRing;
+        ScrapPile pile;
+        SiteModel site;
+        bool salvage;
 
         static readonly Color[] Rust =
         {
             new Color(0.45f, 0.24f, 0.13f), new Color(0.36f, 0.27f, 0.2f),
             new Color(0.3f, 0.32f, 0.3f), new Color(0.5f, 0.36f, 0.2f)
         };
-        static readonly Color Oil = new Color(0.12f, 0.13f, 0.11f);
-        static readonly Color GasGreen = new Color(0.35f, 0.62f, 0.32f);
 
         public static NodeView Create(ResourceNode node, MapGrid map, Transform parent)
         {
@@ -43,41 +44,45 @@ namespace Wasteland
             body = new GameObject("Body").transform;
             body.SetParent(transform, false);
 
-            if (Node.Type.HarvestedByWorkers && !Node.Type.Blocks)
+            if (Node.Type.Key == "ruin")
             {
-                // Salvage: a low heap of twisted scrap where something was destroyed.
-                for (int i = 0; i < 7; i++)
-                {
-                    float a = (float)rng.NextDouble() * Mathf.PI * 2f, d = (float)rng.NextDouble() * 0.6f;
-                    float sz = 0.3f + (float)rng.NextDouble() * 0.35f;
-                    var piece = Visuals.Shape(PrimitiveType.Cube, body, "Scrap", new Vector3(Mathf.Cos(a) * d, sz * 0.3f, Mathf.Sin(a) * d),
-                        new Vector3(sz, sz * 0.5f, sz * 0.8f), Rust[i % Rust.Length] * 0.9f);
-                    piece.transform.rotation = Quaternion.Euler((float)rng.NextDouble() * 40f, (float)rng.NextDouble() * 360f, (float)rng.NextDouble() * 40f);
-                }
+                // A ruined building: a broken shell as tall as its standing storeys, stripped in steps (see RuinModels).
+                body.localPosition = Vector3.zero;
+                var r = Node.RuinIndex >= 0 && Node.RuinIndex < map.Ruins.Count ? map.Ruins[Node.RuinIndex]
+                      : new Ruin { X = Node.X, Y = Node.Y, W = Node.Width, H = Node.Height, Floors = 2 };
+                pile = RuinModels.Build(body, r, tile, Node.Id * 7919 + r.X * 31 + r.Y * 17);
+            }
+            else if (Node.Type.HarvestedByWorkers && !Node.Type.Blocks)
+            {
+                // Salvage: a heap of wreckage where something was destroyed; sized by how much it holds (see Refresh).
+                salvage = true;
+                body.localRotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f);
+                pile = ScrapModels.BuildSalvage(body, Node.Id * 7919 + 17);
             }
             else if (Node.Type.HarvestedByWorkers)
             {
-                // A wrecked car or truck, tipped at a random angle.
-                Color color = Rust[Node.Id % Rust.Length];
-                body.localRotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, rng.NextDouble() < 0.2 ? 18f : 0f);
-                Visuals.Shape(PrimitiveType.Cube, body, "Body", new Vector3(0f, 0.45f, 0f), new Vector3(1.6f, 0.6f, 2.6f), color);
-                Visuals.Shape(PrimitiveType.Cube, body, "Cabin", new Vector3(0f, 0.95f, -0.2f), new Vector3(1.4f, 0.45f, 1.2f), color * 0.75f);
+                // Scrap: a wreck picked by size tier (from its starting amount) and a stable per-node seed,
+                // so a field reads as a junkyard and big piles look big. See ScrapModels.
+                body.localRotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f);
+                pile = ScrapModels.BuildWreck(body, Node.Id * 7919 + Node.X * 131 + Node.Y * 977, Node.Max);
+            }
+            else if (Node.Type.Key == "radioactive_site")
+            {
+                // A contaminated waste dump (detail hidden once a building stands on it). See SiteModels.
+                site = SiteModel.RadioactiveSite(body, Node.Width * tile, Node.Height * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                wellhead = site.Detail;
+            }
+            else if (Node.Resource == null)
+            {
+                // An iron ore deposit (detail hidden once an upgrade building stands on it). See SiteModels.
+                site = SiteModel.IronSite(body, Node.Width * tile, Node.Height * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                wellhead = site.Detail;
             }
             else
             {
-                // A strategic gas deposit: dark stained ground, a ring of green markers, and an old wellhead.
-                float w = Node.Width * tile, h = Node.Height * tile;
-                Visuals.Shape(PrimitiveType.Cylinder, body, "Stain", new Vector3(0f, 0.015f, 0f), new Vector3(w * 1.1f, 0.01f, h * 1.1f), Oil);
-                for (int i = 0; i < 4; i++)
-                {
-                    float a = i * Mathf.PI / 2f + Mathf.PI / 4f;
-                    Visuals.Shape(PrimitiveType.Cube, body, "Marker", new Vector3(Mathf.Cos(a) * w * 0.55f, 0.3f, Mathf.Sin(a) * h * 0.55f),
-                        new Vector3(0.25f, 0.6f, 0.25f), GasGreen);
-                }
-                wellhead = new GameObject("Wellhead");
-                wellhead.transform.SetParent(body, false);
-                Visuals.Shape(PrimitiveType.Cylinder, wellhead.transform, "Pipe", new Vector3(0f, 0.6f, 0f), new Vector3(0.5f, 0.6f, 0.5f), Rust[0]);
-                Visuals.Shape(PrimitiveType.Cube, wellhead.transform, "Valve", new Vector3(0f, 1.25f, 0f), new Vector3(0.9f, 0.2f, 0.2f), Rust[1]);
+                // A natural gas seep with bubbles and gas wisps (detail hidden once a refinery stands on it).
+                site = SiteModel.GasDeposit(body, Node.Width * tile, Node.Height * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                wellhead = site.Detail;
             }
 
             // Selection: a yellow ring around the footprint (not scaled with the shrinking wreck).
@@ -92,15 +97,17 @@ namespace Wasteland
         /// <summary>Called every frame by WorldView.</summary>
         public void Refresh()
         {
-            if (Node.Type.HarvestedByWorkers)
+            if (pile != null)
             {
+                // Stripped in steps: pieces come off at 75%, 50% and 25% left (only touches objects when the step changes).
                 float left = Node.Max > 0 ? Node.Amount / (float)Node.Max : 1f;
-                float s = Mathf.Lerp(0.55f, 1f, left);
-                body.localScale = new Vector3(s, Mathf.Lerp(0.35f, 1f, left), s);
+                pile.Show(body, left, salvage ? ScrapModels.SalvageSize(Node.Max) : 1f);
             }
-            else if (wellhead != null && wellhead.activeSelf != (Node.OccupiedBy == 0))
+            else if (wellhead != null)
             {
-                wellhead.SetActive(Node.OccupiedBy == 0);
+                bool free = Node.OccupiedBy == 0;
+                if (wellhead.activeSelf != free) wellhead.SetActive(free);
+                if (free && site != null) site.Tick(Time.deltaTime);
             }
         }
     }

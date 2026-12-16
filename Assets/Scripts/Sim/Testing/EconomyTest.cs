@@ -65,11 +65,11 @@ namespace Wasteland.Sim
 
             // ----- Verdict -----
             var problems = new List<string>();
-            var garage = data.Building("garage");
+            var factory = data.Building("factory");
             var refinery = data.Building(data.Source("gas_deposit").ExtractorKey);
             for (int p = 0; p < SimWorld.PlayerCount; p++)
             {
-                if (Completed(world, p, garage) < 1) problems.Add("player " + p + " never finished a garage");
+                if (Completed(world, p, factory) < 1) problems.Add("player " + p + " never finished a factory");
                 if (Completed(world, p, refinery) < 2) problems.Add("player " + p + " never finished a second refinery");
                 Snapshot(world, p, out int w, out _, out int vehicles, out _, out _, out _);
                 if (w < ScriptedPlayer.TargetWorkers) problems.Add("player " + p + " only has " + w + " workers");

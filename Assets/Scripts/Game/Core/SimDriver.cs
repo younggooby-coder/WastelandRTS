@@ -25,6 +25,15 @@ namespace Wasteland
 
         public int LocalPlayer = 0;
 
+        /// <summary>A two-player network match in progress (lockstep over TCP), or null when playing locally.</summary>
+        public NetMatch Net { get; private set; }
+
+        /// <summary>Real seconds the game has been held up waiting for the other player (0 when it isn't).</summary>
+        public float NetWaitSeconds { get; private set; }
+
+        /// <summary>Where the replay was saved when a network match went out of sync (for the HUD).</summary>
+        public string DesyncReplayPath { get; private set; }
+
         /// <summary>Player 1 is played by the scripted opponent in sandbox matches (toggle in the debug panel).</summary>
         public bool AiOpponent = true;
         public ScriptedPlayer Opponent { get; private set; }
@@ -48,6 +57,7 @@ namespace Wasteland
 
         public void StartMatch(MatchSetup setup, GameData data)
         {
+            LeaveNetMatch();
             Data = data;
             PlayingReplay = null;
             SetWorld(new SimWorld(setup, data));
@@ -56,12 +66,45 @@ namespace Wasteland
 
         public void StartReplay(Replay replay, GameData data)
         {
+            LeaveNetMatch();
             var world = replay.CreateWorld(data); // throws if the data has changed since it was recorded
             Data = data;
             PlayingReplay = replay;
             SetWorld(world);
             GameLog.Write("Playing replay: seed " + replay.Setup.Seed + ", " + replay.EndTick + " ticks, " + replay.Commands.Count + " commands");
         }
+
+        /// <summary>
+        /// Starts a network match from a session that has finished its handshake: both machines build the same world
+        /// from the host's seed, and from then on ticks only run when both players have finished them.
+        /// </summary>
+        public void StartNetMatch(LockstepSession session, GameData data)
+        {
+            LeaveNetMatch();
+            Data = data;
+            PlayingReplay = null;
+            LocalPlayer = session.LocalPlayer;
+            AiOpponent = false;
+            Speed = 1f;
+            Paused = false;
+            DesyncReplayPath = null;
+            var world = new SimWorld(MatchSetup.Sandbox(session.Seed, session.MapSize, session.MapType), data);
+            Net = new NetMatch(session, world, InputDelayTicks);
+            SetWorld(world);
+            GameLog.Write("Network match: " + (session.IsHost ? "hosting" : "joined") + ", player " + LocalPlayer + ", seed " + session.Seed +
+                          ", map " + session.MapSize + " " + MapTypes.Name(session.MapType));
+        }
+
+        /// <summary>Leaves the network match, if any (the other player is told). The world stays as it is.</summary>
+        public void LeaveNetMatch()
+        {
+            if (Net == null) return;
+            Net.Session.Leave();
+            Net = null;
+            NetWaitSeconds = 0f;
+        }
+
+        void OnDestroy() => Net?.Session.Dispose();
 
         void SetWorld(SimWorld world)
         {
@@ -80,6 +123,11 @@ namespace Wasteland
         {
             if (World == null || IsReplay) return;
             if (command.UnitIds.Length == 0 && !command.IsBuildingCommand) return;
+            if (Net != null)
+            {
+                if (command.Player == Net.LocalPlayer) Net.Issue(command); // the other player's units aren't ours to command
+                return;
+            }
             command.Tick = World.Tick + InputDelayTicks;
             command.Sequence = sequence[command.Player]++;
             World.Enqueue(command);
@@ -87,6 +135,7 @@ namespace Wasteland
 
         void Update()
         {
+            if (Net != null) { NetUpdate(); return; }
             if (World == null || Paused) return;
             if (IsReplay && World.Tick >= PlayingReplay.EndTick) { Alpha = 1f; return; }
 
@@ -104,11 +153,56 @@ namespace Wasteland
             Alpha = Mathf.Clamp01(accumulator / TickSeconds);
         }
 
+        /// <summary>
+        /// Network play: real time decides how many ticks are due, but each only runs once the other player has
+        /// finished it too. Pausing here holds both games (the other side waits for us).
+        /// </summary>
+        void NetUpdate()
+        {
+            Net.Pump();
+            bool held = false;
+            if (!Paused)
+            {
+                accumulator = Mathf.Min(accumulator + Time.unscaledDeltaTime, TickSeconds * MaxTicksPerFrame);
+                int steps = 0;
+                while (accumulator >= TickSeconds && steps < MaxTicksPerFrame)
+                {
+                    tickWatch.Restart();
+                    if (!Net.TryStep()) { held = true; break; }
+                    double ms = tickWatch.Elapsed.TotalMilliseconds;
+                    AverageTickMs = AverageTickMs <= 0 ? ms : AverageTickMs * 0.95 + ms * 0.05;
+                    accumulator -= TickSeconds;
+                    steps++;
+                }
+            }
+            NetWaitSeconds = held && Net.WaitingForPeer ? NetWaitSeconds + Time.unscaledDeltaTime : 0f;
+            Alpha = held ? 1f : Mathf.Clamp01(accumulator / TickSeconds);
+
+            if (Net.Desynced && DesyncReplayPath == null) SaveDesyncReplay();
+        }
+
+        void SaveDesyncReplay()
+        {
+            Paused = true;
+            string msg = "NETWORK DESYNC at tick " + Net.DesyncTick + ": ours " + Net.LocalDesyncHash.ToString("X16") +
+                         ", theirs " + Net.RemoteDesyncHash.ToString("X16");
+            GameLog.Write(msg);
+            try
+            {
+                System.IO.Directory.CreateDirectory(Paths.ReplayFolder);
+                DesyncReplayPath = System.IO.Path.Combine(Paths.ReplayFolder,
+                    "replay_desync_player" + Net.LocalPlayer + "_tick" + Net.DesyncTick + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
+                System.IO.File.WriteAllText(DesyncReplayPath, Replay.FromWorld(World).ToText());
+                GameLog.Write("Saved " + DesyncReplayPath);
+            }
+            catch (Exception e) { DesyncReplayPath = "(couldn't save: " + e.Message + ")"; }
+        }
+
         /// <summary>Advances exactly one tick (also used by the HUD's step button while paused).</summary>
         /// <summary>Creates or removes the computer opponent to match AiOpponent.</summary>
         public void UpdateOpponent()
         {
-            bool want = AiOpponent && World != null && !IsReplay && World.Setup.Scenario == Scenario.Sandbox;
+            bool want = AiOpponent && Net == null && World != null && !IsReplay && World.Setup.Scenario == Scenario.Sandbox;
             if (!want) { Opponent = null; return; }
             if (Opponent == null || Opponent.Player != 1)
                 Opponent = new ScriptedPlayer(World, 1, 1000000) { AttackWaves = true };
@@ -116,6 +210,7 @@ namespace Wasteland
 
         public void StepOnce()
         {
+            if (Net != null) { Net.TryStep(); return; } // still waits for the other player
             tickWatch.Restart();
             if (Opponent != null && !IsReplay && World.Winner < 0) Opponent.Update();
             World.Step();

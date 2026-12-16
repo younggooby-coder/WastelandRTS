@@ -16,7 +16,7 @@ namespace Wasteland
         public static bool ShowFog = true;
 
         const float Height = 1.4f;
-        const byte Unexplored = 225, Remembered = 120;
+        const byte Unexplored = 255, Remembered = 120; // never seen: solid black
 
         Texture2D texture;
         Color32[] pixels;
@@ -45,13 +45,18 @@ namespace Wasteland
             };
             pixels = new Color32[map.Width * map.Height];
 
-            sheet = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            sheet.name = "Fog of war";
-            Destroy(sheet.GetComponent<Collider>());
             float w = map.WorldWidth.ToFloat(), h = map.WorldHeight.ToFloat();
-            sheet.transform.position = new Vector3(w / 2f, Height, h / 2f);
-            sheet.transform.rotation = Quaternion.Euler(90f, 0f, 0f); // face up; texture x = map x, texture y = map y
-            sheet.transform.localScale = new Vector3(w, h, 1f);
+            TerrainShape.Ensure(map);
+            if (TerrainShape.IsFlat)
+            {
+                sheet = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                Destroy(sheet.GetComponent<Collider>());
+                sheet.transform.position = new Vector3(w / 2f, Height, h / 2f);
+                sheet.transform.rotation = Quaternion.Euler(90f, 0f, 0f); // face up; texture x = map x, texture y = map y
+                sheet.transform.localScale = new Vector3(w, h, 1f);
+            }
+            else sheet = DrapedSheet(map); // over hills: the same sheet, following the ground
+            sheet.name = "Fog of war";
 
             var shader = Shader.Find("Sprites/Default");
             if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
@@ -61,6 +66,40 @@ namespace Wasteland
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = false;
             drawnStamp = -1;
+        }
+
+        /// <summary>A fog sheet that follows the terrain, Height above it, at the same resolution as the terrain mesh.</summary>
+        static GameObject DrapedSheet(MapGrid map)
+        {
+            float tile = MapGrid.TileSize.ToFloat();
+            int cols = TerrainShape.Columns, rows = TerrainShape.Rows;
+            var verts = new Vector3[cols * rows];
+            var uvs = new Vector2[cols * rows];
+            for (int vy = 0; vy < rows; vy++)
+                for (int vx = 0; vx < cols; vx++)
+                {
+                    int i = vy * cols + vx;
+                    verts[i] = new Vector3(vx * tile, TerrainShape.CornerHeight(vx, vy) + Height, vy * tile);
+                    uvs[i] = new Vector2(vx / (float)(cols - 1), vy / (float)(rows - 1));
+                }
+            var tris = new int[(cols - 1) * (rows - 1) * 6];
+            int t = 0;
+            for (int vy = 0; vy < rows - 1; vy++)
+                for (int vx = 0; vx < cols - 1; vx++)
+                {
+                    int a = vy * cols + vx, b = a + 1, c = a + cols, d = c + 1;
+                    tris[t++] = a; tris[t++] = c; tris[t++] = b;
+                    tris[t++] = b; tris[t++] = c; tris[t++] = d;
+                }
+            var mesh = new Mesh { name = "Fog", indexFormat = verts.Length > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16 };
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateBounds();
+            var go = new GameObject("Fog of war");
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>();
+            return go;
         }
 
         void LateUpdate()

@@ -12,7 +12,7 @@ namespace Wasteland
     ///             Right-click: move - on an enemy you can see, attack it (Ctrl+right-click a pipe to attack the
     ///             pipe) - or, with workers, gather from a wreck / help build a site or pipe.
     ///             A then click: attack-move. S: stop. Shift with any order: queue it.
-    /// Workers:    the building hotkeys from the data file (W windmill, G garage, R refinery, D depository) pick up
+    /// Workers:    the building hotkeys from the data file (W windmill, G factory, R refinery, D depository) pick up
     ///             a building to place. Placing it also lays the shortest pipe to your network (shown as you aim;
     ///             hold Alt to place it unconnected). P lays pipe by hand (click the start, click the end).
     ///             Right-click your depository: unload, then gather from the nearest wreck.
@@ -28,7 +28,7 @@ namespace Wasteland
         public Camera cam;
         public RtsCamera rtsCamera;
 
-        public enum Mode { Normal, AttackMove, PlaceBuilding, PipeStart, PipeEnd }
+        public enum Mode { Normal, AttackMove, PlaceBuilding, PipeStart, PipeEnd, Repair, Attack }
 
         const float DragThreshold = 6f;
         const float DoubleTapSeconds = 0.35f;
@@ -36,7 +36,6 @@ namespace Wasteland
         static readonly Color MoveColor = new Color(0.45f, 0.95f, 0.4f);
         static readonly Color AttackColor = new Color(0.95f, 0.3f, 0.25f);
         static readonly Color GatherColor = new Color(0.95f, 0.8f, 0.35f);
-        static readonly Key[] TrainKeys = { Key.Q, Key.W, Key.E, Key.R, Key.T };
 
         readonly HashSet<int> selected = new HashSet<int>();
         readonly HashSet<int> selectedBuildings = new HashSet<int>();
@@ -52,10 +51,7 @@ namespace Wasteland
         float lastGroupTapTime = -10f;
         int lastGroupTapped = -1;
 
-        Vector3 markerPoint;
-        float markerTime = -10f;
-        GameObject marker;
-        Renderer markerRenderer;
+        ClickMarker clickMarker;
 
         WaypointLines lines;
 
@@ -63,6 +59,8 @@ namespace Wasteland
         public Mode CurrentMode { get; private set; }
         public BuildingArchetype Placing { get; private set; }
         int pipeStartX, pipeStartY;
+        /// <summary>What the line modes (PipeStart/PipeEnd) are laying: a pipe, a road or a wall.</summary>
+        public LineKind Laying { get; private set; } = LineKind.Pipe;
         GameObject ghost;
         Renderer ghostRenderer;
         bool ghostValid;
@@ -75,20 +73,29 @@ namespace Wasteland
         readonly List<GameObject> pipePreview = new List<GameObject>();
         public int PreviewPipeTiles { get; private set; }
         public bool PreviewPipeValid { get; private set; }
+        public int PreviewWallBlocked { get; private set; } // wall preview: tiles that will be left out (something's in the way)
 
         public int SelectedCount => selected.Count;
         public IEnumerable<int> Selected => selected;
         public IEnumerable<int> SelectedBuildings => selectedBuildings;
         public int SelectedBuildingCount => selectedBuildings.Count;
         public int SelectedNode => selectedNode;
+        /// <summary>The pipe tile being inspected (y * width + x), yours or a visible enemy one; -1 for none.</summary>
+        public int SelectedPipe => selectedPipe;
+        /// <summary>What the selected tile thing is: a pipe, road or wall.</summary>
+        public LineKind SelectedTileKind { get; private set; }
+        int selectedPipe = -1;
+        GameObject pipeMarker;
+
+        /// <summary>An enemy unit clicked to look at (not commanded), or 0.</summary>
+        public int InspectedEnemy => inspectedEnemy;
+        int inspectedEnemy;
         public bool AttackArmed => CurrentMode == Mode.AttackMove;
 
         void Start()
         {
             if (cam == null) cam = Camera.main;
-            marker = Visuals.Shape(PrimitiveType.Cylinder, null, "Order marker", Vector3.zero, new Vector3(1.6f, 0.01f, 1.6f), MoveColor);
-            markerRenderer = marker.GetComponent<Renderer>();
-            marker.SetActive(false);
+            clickMarker = new ClickMarker(); // converging arrows where you give an order
 
             ghost = Visuals.Shape(PrimitiveType.Cube, null, "Placement ghost", Vector3.zero, Vector3.one, MoveColor);
             ghostRenderer = ghost.GetComponent<Renderer>();
@@ -112,7 +119,7 @@ namespace Wasteland
             if (mouse == null || World == null) return;
 
             Vector2 m = mouse.position.ReadValue();
-            bool overUi = DebugHUD.ContainsScreenPoint(m) || EconomyHUD.ContainsScreenPoint(m);
+            bool overUi = DebugHUD.ContainsScreenPoint(m) || EconomyHUD.ContainsScreenPoint(m) || MinimapHUD.ContainsScreenPoint(m) || InGameMenu.Blocking(m);
             bool shift = keyboard != null && keyboard.shiftKey.isPressed;
             bool ctrl = keyboard != null && keyboard.ctrlKey.isPressed;
             bool hasGround = GroundPoint(m, out var ground);
@@ -125,16 +132,53 @@ namespace Wasteland
                 switch (CurrentMode)
                 {
                     case Mode.AttackMove:
-                        if (hasGround) IssueAt(ground, OrderKind.AttackMove, shift);
+                        // Clicking an enemy (unit, building or pipe) attacks that; clicking ground attack-moves there.
+                        if (hasGround && TileOf(ground, out int atx, out int aty) && EnemyUnder(ground, atx, aty) is int foe && foe != 0)
+                        {
+                            scratch.Clear();
+                            foreach (int id in selected) if (World.TryGetUnit(id, out var su) && su.Type.HasWeapon) scratch.Add(id);
+                            if (scratch.Count > 0) { IssueAck(SimCommand.Attack(driver.LocalPlayer, new List<int>(scratch), foe, shift)); Mark(ground, AttackColor); FlashTarget(foe); }
+                        }
+                        else if (hasGround) IssueAt(ground, OrderKind.AttackMove, shift);
                         if (!shift) CancelMode();
+                        break;
+                    case Mode.Attack:
+                        // F: click any unit, building or pipe - even your own - to attack it; the ground, to attack-move there.
+                        if (hasGround && TileOf(ground, out int ftx, out int fty) && AnyTargetUnder(m, ground, ftx, fty) is int target && target != 0)
+                        {
+                            var armed = ArmedSelected();
+                            if (armed.Count > 0)
+                            {
+                                IssueAck(SimCommand.Attack(driver.LocalPlayer, armed, target, shift, true));
+                                Mark(ground, AttackColor);
+                                FlashTarget(target);
+                            }
+                        }
+                        else if (hasGround) IssueAt(ground, OrderKind.AttackMove, shift);
+                        if (!shift) CancelMode();
+                        break;
+                    case Mode.Repair:
+                        // Click one of your finished buildings: the selected scavengers go and repair it.
+                        if (hasGround && TileOf(ground, out int rtx, out int rty))
+                        {
+                            int rid = World.BuildingIdAt(rtx, rty);
+                            if (rid != 0 && World.TryGetBuilding(rid, out var rb) && rb.Owner == driver.LocalPlayer && rb.IsComplete)
+                            {
+                                IssueAck(SimCommand.Repair(driver.LocalPlayer, Workers(), rid, shift));
+                                Mark(ground, GatherColor);
+                                FlashBuilding(rb, GatherColor);
+                                if (!shift) CancelMode();
+                            }
+                        }
                         break;
                     case Mode.PlaceBuilding:
                         if (ghostValid)
                         {
                             bool alt = keyboard != null && keyboard.altKey.isPressed;
-                            driver.Issue(SimCommand.PlaceBuilding(driver.LocalPlayer, Workers(), Placing.TypeId, ghostX, ghostY, shift, !alt));
+                            IssueAck(SimCommand.PlaceBuilding(driver.LocalPlayer, Workers(), Placing.TypeId, ghostX, ghostY, shift, !alt));
                             if (!shift) CancelMode();
                         }
+                        else GameAudio.PlayUi(UiSound.Error); // can't go there
                         break;
                     case Mode.PipeStart:
                         if (hasGround && TileOf(ground, out int sx, out int sy))
@@ -148,10 +192,11 @@ namespace Wasteland
                         if (hasGround && TileOf(ground, out int ex, out int ey) && PreviewPipeValid)
                         {
                             bool vertical = PipeVerticalFirst(ex, ey);
-                            driver.Issue(SimCommand.BuildPipe(driver.LocalPlayer, Workers(), pipeStartX, pipeStartY, ex, ey, vertical, shift));
+                            IssueAck(SimCommand.BuildLine(driver.LocalPlayer, Workers(), Laying, pipeStartX, pipeStartY, ex, ey, vertical, shift));
                             if (shift) { pipeStartX = ex; pipeStartY = ey; } // keep laying from the end
                             else CancelMode();
                         }
+                        else if (hasGround) GameAudio.PlayUi(UiSound.Error); // blocked or can't afford
                         break;
                     default:
                         dragging = true;
@@ -177,10 +222,11 @@ namespace Wasteland
             }
 
             // ----- Keyboard -----
-            if (keyboard != null) HandleKeys(keyboard, shift, ctrl);
+            if (keyboard != null && !ChatHUD.IsTyping) HandleKeys(keyboard, shift, ctrl); // typing in chat: no hotkeys
 
             PruneSelection();
             UpdateMarker();
+            UpdateFlash();
             lines.Draw(World, selected);
         }
 
@@ -193,13 +239,19 @@ namespace Wasteland
 
             if (haveUnits && !ctrl)
             {
-                if (keyboard.aKey.wasPressedThisFrame) BeginAttackMove();
-                if (keyboard.sKey.wasPressedThisFrame) driver.Issue(SimCommand.Stop(driver.LocalPlayer, selected));
+                if (keyboard[ControlScheme.AttackMove].wasPressedThisFrame) BeginAttackMove();
+                if (keyboard.fKey.wasPressedThisFrame && ArmedSelected().Count > 0) BeginAttack();
+                if (keyboard[ControlScheme.Stop].wasPressedThisFrame) StopSelected();
+                if (keyboard[ControlScheme.Hold].wasPressedThisFrame) HoldSelected();
             }
 
             if (haveWorkers && !ctrl)
             {
                 if (keyboard.pKey.wasPressedThisFrame) BeginPipe();
+                if (keyboard.oKey.wasPressedThisFrame) BeginLine(LineKind.Road);
+                if (keyboard.lKey.wasPressedThisFrame) BeginLine(LineKind.Wall);
+                if (keyboard[ControlScheme.Repair].wasPressedThisFrame) BeginRepair();
+                if (ControlScheme.BuildingHotkeys)
                 foreach (var b in World.Data.Buildings)
                 {
                     if (!b.Buildable || b.Hotkey.Length != 1) continue;
@@ -209,9 +261,11 @@ namespace Wasteland
 
             if (selectedBuildings.Count > 0 && !haveUnits && !ctrl)
             {
-                for (int i = 0; i < TrainKeys.Length; i++)
-                    if (keyboard[TrainKeys[i]].wasPressedThisFrame) TrainSlot(i);
+                var trainKeys = ControlScheme.TrainKeys;
+                for (int i = 0; i < trainKeys.Length; i++)
+                    if (keyboard[trainKeys[i]].wasPressedThisFrame) TrainSlot(i);
                 if (keyboard.backspaceKey.wasPressedThisFrame) CancelLastTraining();
+                if (keyboard.cKey.wasPressedThisFrame) CancelConstruction(); // only touches unfinished sites
             }
 
             if (ctrl && keyboard.aKey.wasPressedThisFrame)
@@ -229,7 +283,7 @@ namespace Wasteland
                 else RecallGroup(n);
             }
 
-            if (keyboard.tabKey.wasPressedThisFrame)
+            if (keyboard.tabKey.wasPressedThisFrame && driver.Net == null) // in a network match you are who you are
             {
                 driver.LocalPlayer = (driver.LocalPlayer + 1) % SimWorld.PlayerCount;
                 ClearSelection();
@@ -246,9 +300,60 @@ namespace Wasteland
 
         // ---------- Public actions (also used by the HUD's buttons) ----------
 
+        /// <summary>Scavengers selected: the next left-click on one of your buildings sends them to repair it.</summary>
+        public void BeginRepair()
+        {
+            if (Workers().Count > 0) { CancelMode(); CurrentMode = Mode.Repair; }
+        }
+
         public void BeginAttackMove()
         {
             if (selected.Count > 0) { CancelMode(); CurrentMode = Mode.AttackMove; }
+        }
+
+        /// <summary>F: the selected combat units attack whatever is clicked next (even your own), or attack-move to the ground.</summary>
+        public void BeginAttack()
+        {
+            if (ArmedSelected().Count > 0) { CancelMode(); CurrentMode = Mode.Attack; }
+        }
+
+        /// <summary>True when the selection has at least one unit with a weapon (F then means attack, not idle worker).</summary>
+        public bool HasArmedSelected
+        {
+            get
+            {
+                foreach (int id in selected) if (World.TryGetUnit(id, out var u) && u.Type.HasWeapon) return true;
+                return false;
+            }
+        }
+
+        List<int> ArmedSelected()
+        {
+            var list = new List<int>();
+            foreach (int id in selected) if (World.TryGetUnit(id, out var u) && u.Type.HasWeapon) list.Add(id);
+            return list;
+        }
+
+        /// <summary>
+        /// Anything attackable at the mouse: a visible enemy first (unit, building, pipe), then your own unit (not one of
+        /// the attackers), building or finished pipe. Returns its target id (pipes as -(tile + 1)), or 0 for open ground.
+        /// </summary>
+        int AnyTargetUnder(Vector2 screen, Vector3 point, int tx, int ty)
+        {
+            int enemy = EnemyUnder(point, tx, ty);
+            if (enemy != 0) return enemy;
+            var own = UnitUnder(screen);
+            if (own != null && !selected.Contains(own.Unit.Id)) return own.Unit.Id;
+            int bid = World.BuildingIdAt(tx, ty);
+            if (bid != 0 && World.TryGetBuilding(bid, out var b) && b.Owner == driver.LocalPlayer) return b.Id;
+            // Neutral tile things you know about: a wall, else a pipe (not one under a building - hit the building), else a road.
+            bool known = World.IsExplored(driver.LocalPlayer, tx, ty) || World.Setup.Scenario != Scenario.Sandbox;
+            if (!known) return 0;
+            int t = ty * World.Map.Width + tx;
+            if (World.WallDoneAt(tx, ty)) return World.TileTargetId(LineKind.Wall, t);
+            if (World.PipeDoneAt(tx, ty) && World.BuildingIdAt(tx, ty) == 0) return World.TileTargetId(LineKind.Pipe, t);
+            if (World.RoadDoneAt(tx, ty)) return World.TileTargetId(LineKind.Road, t);
+            return 0;
         }
 
         public void BeginPlacement(BuildingArchetype type)
@@ -259,10 +364,14 @@ namespace Wasteland
             CurrentMode = Mode.PlaceBuilding;
         }
 
-        public void BeginPipe()
+        public void BeginPipe() => BeginLine(LineKind.Pipe);
+
+        /// <summary>Workers: lay a pipe, road or wall - click where it starts, then where it ends.</summary>
+        public void BeginLine(LineKind kind)
         {
             if (Workers().Count == 0) return;
             CancelMode();
+            Laying = kind;
             CurrentMode = Mode.PipeStart;
         }
 
@@ -282,6 +391,20 @@ namespace Wasteland
             if (selected.Count > 0) driver.Issue(SimCommand.Stop(driver.LocalPlayer, selected));
         }
 
+        /// <summary>Selected units stop and hold position: they shoot what comes into range but don't chase.</summary>
+        public void HoldSelected()
+        {
+            CancelMode();
+            if (selected.Count > 0) driver.Issue(SimCommand.HoldPosition(driver.LocalPlayer, selected));
+        }
+
+        /// <summary>Issues a player order and plays the "order received" blip.</summary>
+        void IssueAck(SimCommand c)
+        {
+            driver.Issue(c);
+            GameAudio.PlayUi(UiSound.Ack);
+        }
+
         /// <summary>Trains the i-th unit type of the selected buildings (each selected building that can).</summary>
         public void TrainSlot(int index)
         {
@@ -292,12 +415,56 @@ namespace Wasteland
             }
         }
 
+        /// <summary>Drops the unit at this place in the selected building's queue (refunded if it had started).</summary>
+        public void CancelTraining(int buildingId, int queueIndex) =>
+            driver.Issue(SimCommand.CancelTrain(driver.LocalPlayer, buildingId, queueIndex));
+
         public void CancelLastTraining()
         {
             foreach (int id in selectedBuildings) driver.Issue(SimCommand.CancelTrain(driver.LocalPlayer, id));
         }
 
+        /// <summary>True when the selection includes one of your unfinished buildings (C cancels it).</summary>
+        public bool HasCancellableSite
+        {
+            get
+            {
+                foreach (int id in selectedBuildings)
+                    if (World.TryGetBuilding(id, out var b) && b.Owner == driver.LocalPlayer && !b.IsComplete) return true;
+                return false;
+            }
+        }
+
+        /// <summary>Cancels every selected unfinished building of yours: the network's share comes back, scrap the
+        /// scavengers dumped in drops on the ground.</summary>
+        public void CancelConstruction()
+        {
+            foreach (int id in selectedBuildings)
+                if (World.TryGetBuilding(id, out var b) && b.Owner == driver.LocalPlayer && !b.IsComplete)
+                    driver.Issue(SimCommand.CancelBuild(driver.LocalPlayer, id));
+        }
+
         /// <summary>Selects just this unit, and optionally centres the camera on it (the idle-worker button / F).</summary>
+        /// <summary>
+        /// Left-click on the minimap. With attack-move armed, the selected units attack-move to that point and
+        /// this returns true; otherwise it returns false and the minimap moves the camera.
+        /// </summary>
+        public bool MinimapLeftClick(Vector3 point, bool shift)
+        {
+            if (CurrentMode != Mode.AttackMove && CurrentMode != Mode.Attack) return false;
+            IssueAt(point, OrderKind.AttackMove, shift);
+            if (!shift) CancelMode();
+            return true;
+        }
+
+        /// <summary>Right-click on the minimap: the same as right-clicking that spot on the ground.</summary>
+        public void MinimapRightClick(Vector3 point, bool shift)
+        {
+            if (World == null) return;
+            if (CurrentMode != Mode.Normal) CancelMode();
+            else RightClick(point, shift);
+        }
+
         public void SelectOnlyAndLook(int unitId, bool look = true)
         {
             if (!worldView.TryGetView(unitId, out var view)) return;
@@ -343,9 +510,10 @@ namespace Wasteland
                 if (scratch.Count > 0)
                 {
                     var armed = new List<int>(scratch);
-                    driver.Issue(SimCommand.Attack(driver.LocalPlayer, armed, enemy, shift));
+                    IssueAck(SimCommand.Attack(driver.LocalPlayer, armed, enemy, shift));
                     MoveOthers(armed, point, shift);
                     Mark(point, AttackColor);
+                    FlashTarget(enemy);
                     return;
                 }
             }
@@ -357,9 +525,10 @@ namespace Wasteland
                 var node = World.NodeAt(tx, ty);
                 if (node != null && node.Type.HarvestedByWorkers)
                 {
-                    driver.Issue(SimCommand.Gather(driver.LocalPlayer, workers, node.Id, shift));
+                    IssueAck(SimCommand.Gather(driver.LocalPlayer, workers, node.Id, shift));
                     MoveOthers(workers, point, shift);
                     Mark(point, GatherColor);
+                    FlashArea(node.X, node.Y, node.Width, node.Height, GatherColor);
                     return;
                 }
                 // Right-click your depository: unload there, then gather from the wreck nearest it.
@@ -367,25 +536,37 @@ namespace Wasteland
                 if (bid != 0 && World.TryGetBuilding(bid, out var depot) && depot.Owner == driver.LocalPlayer &&
                     depot.IsComplete && depot.Store != null)
                 {
-                    driver.Issue(SimCommand.ReturnCargo(driver.LocalPlayer, workers, depot.Id, shift));
+                    IssueAck(SimCommand.ReturnCargo(driver.LocalPlayer, workers, depot.Id, shift));
                     MoveOthers(workers, point, shift);
                     Mark(point, GatherColor);
+                    FlashBuilding(depot, GatherColor);
                     return;
                 }
                 // Right-click your unfinished building or pipe: workers help build it.
                 if (bid != 0 && World.TryGetBuilding(bid, out var b) && b.Owner == driver.LocalPlayer && !b.IsComplete)
                 {
-                    driver.Issue(SimCommand.Construct(driver.LocalPlayer, workers, b.Id, shift));
+                    IssueAck(SimCommand.Construct(driver.LocalPlayer, workers, b.Id, shift));
                     MoveOthers(workers, point, shift);
                     Mark(point, GatherColor);
+                    FlashBuilding(b, GatherColor);
+                    return;
+                }
+                // Right-click your damaged finished building: workers repair it.
+                if (bid != 0 && World.TryGetBuilding(bid, out var hurt) && hurt.Owner == driver.LocalPlayer && hurt.IsComplete && hurt.Hp < hurt.Type.Hp)
+                {
+                    IssueAck(SimCommand.Repair(driver.LocalPlayer, workers, hurt.Id, shift));
+                    MoveOthers(workers, point, shift);
+                    Mark(point, GatherColor);
+                    FlashBuilding(hurt, GatherColor);
                     return;
                 }
                 var job = World.PipeJobAt(tx, ty);
                 if (job != null && job.Owner == driver.LocalPlayer)
                 {
-                    driver.Issue(SimCommand.Construct(driver.LocalPlayer, workers, job.Id, shift));
+                    IssueAck(SimCommand.Construct(driver.LocalPlayer, workers, job.Id, shift));
                     MoveOthers(workers, point, shift);
                     Mark(point, GatherColor);
+                    FlashArea(tx, ty, 1, 1, GatherColor);
                     return;
                 }
             }
@@ -396,7 +577,7 @@ namespace Wasteland
         {
             scratch.Clear();
             foreach (int id in selected) if (!workers.Contains(id)) scratch.Add(id);
-            if (scratch.Count > 0) driver.Issue(SimCommand.Move(driver.LocalPlayer, scratch, Visuals.ToSim(point), shift));
+            if (scratch.Count > 0) IssueAck(SimCommand.Move(driver.LocalPlayer, scratch, Visuals.ToSim(point), shift));
         }
 
         void IssueAt(Vector3 point, OrderKind kind, bool queued)
@@ -409,12 +590,55 @@ namespace Wasteland
             Mark(point, kind == OrderKind.AttackMove ? AttackColor : MoveColor);
         }
 
-        void Mark(Vector3 point, Color color)
+        // ---------- Target flash: a blinking outline around the building (or wreck, or pipe) an order was given on ----------
+
+        GameObject flash;
+        Transform[] flashBars;
+        float flashTime = -10f;
+
+        void FlashArea(int x, int y, int w, int h, Color color)
         {
-            markerPoint = point;
-            markerTime = Time.unscaledTime;
-            markerRenderer.sharedMaterial = Visuals.MakeMaterial(color);
+            if (flash == null)
+            {
+                flash = new GameObject("Order target flash");
+                flashBars = new Transform[4];
+                for (int i = 0; i < 4; i++) flashBars[i] = Visuals.Shape(PrimitiveType.Cube, flash.transform, "Edge", Vector3.zero, Vector3.one, color).transform;
+            }
+            float t = MapGrid.TileSize.ToFloat(), pad = 0.35f, thick = 0.22f, yv = 0.08f;
+            float x0 = x * t - pad, z0 = y * t - pad, x1 = (x + w) * t + pad, z1 = (y + h) * t + pad;
+            float cx = (x0 + x1) / 2f, cz = (z0 + z1) / 2f, wx = x1 - x0, wz = z1 - z0;
+            flashBars[0].position = new Vector3(cx, yv, z0); flashBars[0].localScale = new Vector3(wx + thick, 0.08f, thick);
+            flashBars[1].position = new Vector3(cx, yv, z1); flashBars[1].localScale = new Vector3(wx + thick, 0.08f, thick);
+            flashBars[2].position = new Vector3(x0, yv, cz); flashBars[2].localScale = new Vector3(thick, 0.08f, wz + thick);
+            flashBars[3].position = new Vector3(x1, yv, cz); flashBars[3].localScale = new Vector3(thick, 0.08f, wz + thick);
+            var mat = Visuals.MakeMaterial(color);
+            foreach (var bar in flashBars) bar.GetComponent<Renderer>().sharedMaterial = mat;
+            flashTime = Time.unscaledTime;
         }
+
+        void FlashBuilding(SimBuilding b, Color color) => FlashArea(b.X, b.Y, b.Type.Width, b.Type.Height, color);
+
+        /// <summary>Flashes whatever an attack was ordered on: an enemy building or pipe tile (units don't need it).</summary>
+        void FlashTarget(int targetId)
+        {
+            if (targetId > 0 && World.TryGetBuilding(targetId, out var b)) FlashBuilding(b, AttackColor);
+            else if (World.DecodeTileTarget(targetId, out _, out int t)) FlashArea(t % World.Map.Width, t / World.Map.Width, 1, 1, AttackColor);
+        }
+
+        /// <summary>Three quick blinks over about 0.75 s.</summary>
+        void UpdateFlash()
+        {
+            if (flash == null) return;
+            float age = Time.unscaledTime - flashTime;
+            bool show = age < 0.75f && Mathf.Repeat(age, 0.25f) < 0.16f;
+            if (flash.activeSelf != show) flash.SetActive(show);
+        }
+
+        // Order marker colours (League-style: bright green move, red attack, gold for work orders).
+        static readonly Color MarkMove = new Color(0.3f, 1f, 0.45f), MarkAttack = new Color(1f, 0.22f, 0.18f);
+
+        void Mark(Vector3 point, Color color) =>
+            clickMarker.Show(point, color == MoveColor ? MarkMove : color == AttackColor ? MarkAttack : color);
 
         // ---------- Placement previews ----------
 
@@ -442,14 +666,16 @@ namespace Wasteland
                     routeY = y;
                     routeAlt = alt;
                     routeVersion = World.PipeVersion + World.NetworkVersion;
-                    ghostRoute = placeable && !alt ? World.FindPipeRoute(driver.LocalPlayer, x, y, Placing.Width, Placing.Height) : null;
+                    ghostRoute = placeable && !alt && !Placing.Gate ? World.FindPipeRoute(driver.LocalPlayer, x, y, Placing.Width, Placing.Height) : null;
                 }
                 var cost = new ResourceCost(World.Data.Resources.Count);
                 var pipe = World.PipeCost(ghostRoute != null ? ghostRoute.Count : 0);
                 for (int r = 0; r < cost.Amounts.Length; r++) cost.Amounts[r] = Placing.Cost[r] + pipe[r];
                 GhostCost = cost;
 
-                ghostValid = placeable && World.CanPayForConstruction(driver.LocalPlayer, cost);
+                // Only the pipe is paid on placing; the building waits for the money once its pipe is laid.
+                bool pipeNeeded = ghostRoute != null && ghostRoute.Count > 0;
+                ghostValid = placeable && (!pipeNeeded || World.CanPayForConstruction(driver.LocalPlayer, pipe));
                 if (ghostRoute != null && ghostRoute.Count > 0) DrawPipePreview(ghostRoute, ghostValid);
                 else foreach (var p in pipePreview) if (p.activeSelf) p.SetActive(false);
                 float tile = MapGrid.TileSize.ToFloat();
@@ -463,10 +689,24 @@ namespace Wasteland
             if (CurrentMode == Mode.PipeEnd && hasGround && TileOf(point, out int ex, out int ey))
             {
                 var path = SimWorld.PipePath(World.Map, pipeStartX, pipeStartY, ex, ey, PipeVerticalFirst(ex, ey));
-                PreviewPipeValid = World.CheckPipe(driver.LocalPlayer, path, out int newTiles) &&
-                                   World.CanPayForConstruction(driver.LocalPlayer, World.PipeCost(newTiles));
-                PreviewPipeTiles = newTiles;
-                DrawPipePreview(path, PreviewPipeValid);
+                if (Laying == LineKind.Wall)
+                {
+                    // Walls build whatever they can: green where a tile goes up, red where something's in the way.
+                    var kept = path.Count <= 200 ? World.TrimWallPath(driver.LocalPlayer, path) : new List<int>();
+                    PreviewPipeValid = kept.Count > 0;
+                    PreviewPipeTiles = kept.Count;
+                    PreviewWallBlocked = 0;
+                    foreach (int t in path) if (World.WallTileState(driver.LocalPlayer, t) < 0) PreviewWallBlocked++;
+                    DrawPipePreview(path, PreviewPipeValid, true);
+                }
+                else
+                {
+                    PreviewPipeValid = World.CheckLine(Laying, driver.LocalPlayer, path, out int newTiles) &&
+                                       World.CanPayForConstruction(driver.LocalPlayer, World.LineCost(Laying, newTiles));
+                    PreviewPipeTiles = newTiles;
+                    PreviewWallBlocked = 0;
+                    DrawPipePreview(path, PreviewPipeValid);
+                }
             }
             else if (CurrentMode == Mode.PipeStart && hasGround && TileOf(point, out int sx, out int sy))
             {
@@ -481,10 +721,12 @@ namespace Wasteland
 
         bool PipeVerticalFirst(int ex, int ey) => Mathf.Abs(ey - pipeStartY) > Mathf.Abs(ex - pipeStartX);
 
-        void DrawPipePreview(List<int> path, bool valid)
+        void DrawPipePreview(List<int> path, bool valid, bool perTileWall = false)
         {
             float tile = MapGrid.TileSize.ToFloat();
             var mat = Visuals.MakeMaterial(valid ? MoveColor : AttackColor);
+            var good = Visuals.MakeMaterial(MoveColor);
+            var bad = Visuals.MakeMaterial(AttackColor);
             for (int i = 0; i < path.Count; i++)
             {
                 if (i >= pipePreview.Count)
@@ -493,7 +735,7 @@ namespace Wasteland
                 int t = path[i];
                 p.SetActive(true);
                 p.transform.position = new Vector3((t % World.Map.Width + 0.5f) * tile, 0.08f, (t / World.Map.Width + 0.5f) * tile);
-                p.GetComponent<Renderer>().sharedMaterial = mat;
+                p.GetComponent<Renderer>().sharedMaterial = perTileWall ? (World.WallTileState(driver.LocalPlayer, t) < 0 ? bad : good) : mat;
             }
             for (int i = path.Count; i < pipePreview.Count; i++) if (pipePreview[i].activeSelf) pipePreview[i].SetActive(false);
         }
@@ -525,8 +767,18 @@ namespace Wasteland
             lastClickedType = clickedType;
 
             if (!shift) ClearSelection();
+
+            // Nothing of yours there: an enemy you can see gets inspected (its details show in the panel).
+            if (hit == null && hitBuilding == null && !shift && EnemyUnitUnder(screen) is UnitView enemy)
+            {
+                inspectedEnemy = enemy.Unit.Id;
+                enemy.SetSelected(true);
+                return;
+            }
+
             if (hit != null)
             {
+                ClearInspection();
                 ClearBuildingSelection();
                 if (doubleClick || ctrl) SelectTypeOnScreen(hit.Unit.Type.TypeId);
                 else if (shift && selected.Contains(hit.Unit.Id)) Deselect(hit);
@@ -536,6 +788,11 @@ namespace Wasteland
             {
                 selectedNode = nodeView.Node.Id;
                 nodeView.SetSelected(true);
+            }
+            else if (hitBuilding == null && !shift && PipeUnder(screen, out int pipeTile))
+            {
+                selectedPipe = pipeTile;
+                ShowPipeMarker();
             }
             else if (hitBuilding != null)
             {
@@ -549,8 +806,30 @@ namespace Wasteland
             }
         }
 
+        /// <summary>The aircraft drawn under the mouse (they fly above their ground spot), or null.</summary>
+        UnitView FlyerUnder(Vector2 screen, bool enemies)
+        {
+            int me = driver.LocalPlayer;
+            UnitView best = null;
+            float bestDistance = FlyerPickPixels;
+            foreach (var view in worldView.Views)
+            {
+                if (!view.Unit.Type.Flying || (view.Unit.Owner == me) == enemies) continue;
+                if (enemies && !World.IsVisible(me, view.Unit.Position)) continue;
+                Vector3 s = cam.WorldToScreenPoint(view.PickPoint);
+                if (s.z <= 0f) continue;
+                float d = Vector2.Distance(new Vector2(s.x, s.y), screen);
+                if (d < bestDistance) { best = view; bestDistance = d; }
+            }
+            return best;
+        }
+
+        const float FlyerPickPixels = 30f;
+
         UnitView UnitUnder(Vector2 screen)
         {
+            var flyer = FlyerUnder(screen, false);
+            if (flyer != null) return flyer;
             if (!GroundPoint(screen, out var point)) return null;
             UnitView best = null;
             float bestDistance = float.MaxValue;
@@ -571,6 +850,11 @@ namespace Wasteland
         int EnemyUnder(Vector3 point, int tx, int ty)
         {
             int me = driver.LocalPlayer;
+            if (Mouse.current != null && !MinimapHUD.ContainsScreenPoint(Mouse.current.position.ReadValue()))
+            {
+                var flyer = FlyerUnder(Mouse.current.position.ReadValue(), true);
+                if (flyer != null) return flyer.Unit.Id;
+            }
             UnitView best = null;
             float bestDistance = float.MaxValue;
             foreach (var view in worldView.Views)
@@ -585,10 +869,58 @@ namespace Wasteland
             int bid = World.BuildingIdAt(tx, ty);
             if (bid != 0 && World.TryGetBuilding(bid, out var b) && b.Owner != me && World.IsExplored(me, tx, ty)) return b.Id;
 
-            var kb = Keyboard.current;
-            if (kb != null && kb.ctrlKey.isPressed && World.PipeDoneAt(tx, ty) && World.PipeOwnerAt(tx, ty) != me && World.IsVisible(me, tx, ty))
-                return -(ty * World.Map.Width + tx + 1);
+            // Pipes are neutral: never targeted by a right-click or attack-move, only on purpose with F.
             return 0;
+        }
+
+        /// <summary>A pipe tile under the mouse: one you're laying, or a finished (neutral) one in ground you've explored.</summary>
+        bool PipeUnder(Vector2 screen, out int tile)
+        {
+            tile = -1;
+            if (!GroundPoint(screen, out var point) || !TileOf(point, out int tx, out int ty)) return false;
+            if (TileKnown(LineKind.Wall, tx, ty)) SelectedTileKind = LineKind.Wall;
+            else if (TileKnown(LineKind.Pipe, tx, ty) && World.BuildingIdAt(tx, ty) == 0) SelectedTileKind = LineKind.Pipe;
+            else if (TileKnown(LineKind.Road, tx, ty)) SelectedTileKind = LineKind.Road;
+            else return false;
+            tile = ty * World.Map.Width + tx;
+            return true;
+        }
+
+        /// <summary>A pipe, road or wall tile the player knows about: their own being laid, or a finished one in explored ground.</summary>
+        bool TileKnown(LineKind kind, int tx, int ty)
+        {
+            int owner = kind == LineKind.Road ? World.RoadOwnerAt(tx, ty) : kind == LineKind.Wall ? World.WallOwnerAt(tx, ty) : World.PipeOwnerAt(tx, ty);
+            bool done = kind == LineKind.Road ? World.RoadDoneAt(tx, ty) : kind == LineKind.Wall ? World.WallDoneAt(tx, ty) : World.PipeDoneAt(tx, ty);
+            if (owner < 0) return false;
+            if (owner == driver.LocalPlayer && !done) return true; // yours, being laid
+            if (!done) return false;                               // someone else's, being laid
+            return World.Setup.Scenario != Scenario.Sandbox || World.IsExplored(driver.LocalPlayer, tx, ty);
+        }
+
+        public static string LineName(LineKind kind) => kind == LineKind.Road ? "ROAD" : kind == LineKind.Wall ? "WALL" : "PIPE";
+
+        /// <summary>A green frame around the selected pipe tile.</summary>
+        void ShowPipeMarker()
+        {
+            if (pipeMarker == null)
+            {
+                pipeMarker = new GameObject("Pipe selection");
+                float t = MapGrid.TileSize.ToFloat(), e = t * 0.5f;
+                var green = new Color(0.45f, 0.95f, 0.4f);
+                Visuals.Shape(PrimitiveType.Cube, pipeMarker.transform, "Edge", new Vector3(0f, 0.05f, e), new Vector3(t, 0.06f, 0.12f), green);
+                Visuals.Shape(PrimitiveType.Cube, pipeMarker.transform, "Edge", new Vector3(0f, 0.05f, -e), new Vector3(t, 0.06f, 0.12f), green);
+                Visuals.Shape(PrimitiveType.Cube, pipeMarker.transform, "Edge", new Vector3(e, 0.05f, 0f), new Vector3(0.12f, 0.06f, t), green);
+                Visuals.Shape(PrimitiveType.Cube, pipeMarker.transform, "Edge", new Vector3(-e, 0.05f, 0f), new Vector3(0.12f, 0.06f, t), green);
+            }
+            int w = World.Map.Width;
+            pipeMarker.transform.position = Visuals.ToWorld(World.Map.TileCenter(selectedPipe % w, selectedPipe / w));
+            pipeMarker.SetActive(true);
+        }
+
+        void ClearPipeSelection()
+        {
+            selectedPipe = -1;
+            if (pipeMarker != null) pipeMarker.SetActive(false);
         }
 
         NodeView NodeUnder(Vector2 screen)
@@ -612,7 +944,7 @@ namespace Wasteland
             foreach (var view in worldView.Views)
             {
                 if (view.Unit.Owner != driver.LocalPlayer || view.Unit.Type.TypeId != typeId) continue;
-                Vector3 s = cam.WorldToScreenPoint(view.transform.position);
+                Vector3 s = cam.WorldToScreenPoint(view.PickPoint);
                 if (s.z > 0f && screen.Contains(new Vector2(s.x, s.y))) Select(view);
             }
         }
@@ -623,10 +955,10 @@ namespace Wasteland
             foreach (var view in worldView.Views)
             {
                 if (view.Unit.Owner != driver.LocalPlayer) continue;
-                Vector3 s = cam.WorldToScreenPoint(view.transform.position);
+                Vector3 s = cam.WorldToScreenPoint(view.PickPoint);
                 if (s.z > 0f && rect.Contains(new Vector2(s.x, s.y))) Select(view);
             }
-            if (selected.Count > 0) { ClearBuildingSelection(); ClearNodeSelection(); }
+            if (selected.Count > 0) { ClearBuildingSelection(); ClearNodeSelection(); ClearInspection(); ClearPipeSelection(); }
         }
 
         void Select(UnitView view)
@@ -647,11 +979,37 @@ namespace Wasteland
             view.SetSelected(true);
         }
 
+        void ClearInspection()
+        {
+            if (inspectedEnemy != 0 && worldView.TryGetView(inspectedEnemy, out var view) && view != null) view.SetSelected(false);
+            inspectedEnemy = 0;
+        }
+
+        /// <summary>A visible enemy unit at this screen point (aircraft where they're drawn), or null.</summary>
+        UnitView EnemyUnitUnder(Vector2 screen)
+        {
+            var flyer = FlyerUnder(screen, true);
+            if (flyer != null) return flyer;
+            if (!GroundPoint(screen, out var point)) return null;
+            int me = driver.LocalPlayer;
+            UnitView best = null;
+            float bestDistance = float.MaxValue;
+            foreach (var view in worldView.Views)
+            {
+                if (view.Unit.Owner == me || view.Unit.Type.Flying || !World.IsVisible(me, view.Unit.Position)) continue;
+                float d = Vector3.Distance(Flat(view.transform.position), point);
+                if (d < view.Unit.Type.Radius.ToFloat() + 1f && d < bestDistance) { best = view; bestDistance = d; }
+            }
+            return best;
+        }
+
         void ClearSelection()
         {
+            ClearInspection();
             ClearUnitSelection();
             ClearBuildingSelection();
             ClearNodeSelection();
+            ClearPipeSelection();
         }
 
         void ClearNodeSelection()
@@ -685,6 +1043,15 @@ namespace Wasteland
             foreach (int id in selectedBuildings) if (!World.TryGetBuilding(id, out _)) scratch.Add(id);
             foreach (int id in scratch) selectedBuildings.Remove(id);
             if (selectedNode != 0 && !World.TryGetNode(selectedNode, out _)) selectedNode = 0; // emptied and gone
+            // A selected pipe that was destroyed, or an enemy pipe that went back into the fog.
+            if (selectedPipe >= 0)
+            {
+                int w = World.Map.Width;
+                if (!TileKnown(SelectedTileKind, selectedPipe % w, selectedPipe / w)) ClearPipeSelection();
+            }
+            // An inspected enemy that died or went back into the fog.
+            if (inspectedEnemy != 0 && (!World.TryGetUnit(inspectedEnemy, out var enemy) || !World.IsVisible(driver.LocalPlayer, enemy.Position)))
+                ClearInspection();
         }
 
         // ---------- Control groups ----------
@@ -741,6 +1108,13 @@ namespace Wasteland
         {
             point = Vector3.zero;
             Ray ray = cam.ScreenPointToRay(screen);
+            // Hills: the point on the terrain under the mouse (on its map position; the rules are flat).
+            var terrain = WorldView.TerrainCollider;
+            if (terrain != null && terrain.Raycast(ray, out RaycastHit hit, 5000f))
+            {
+                point = new Vector3(hit.point.x, 0f, hit.point.z);
+                return true;
+            }
             var ground = new Plane(Vector3.up, Vector3.zero);
             if (!ground.Raycast(ray, out float enter)) return false;
             point = ray.GetPoint(enter);
@@ -755,16 +1129,7 @@ namespace Wasteland
             return World.Map.InBounds(tx, ty);
         }
 
-        void UpdateMarker()
-        {
-            float age = Time.unscaledTime - markerTime;
-            bool show = age < 0.5f;
-            marker.SetActive(show);
-            if (!show) return;
-            float s = Mathf.Lerp(2.2f, 0.6f, age / 0.5f);
-            marker.transform.position = markerPoint + Vector3.up * 0.05f;
-            marker.transform.localScale = new Vector3(s, 0.01f, s);
-        }
+        void UpdateMarker() => clickMarker.Update();
 
         static Vector3 Flat(Vector3 v) { v.y = 0f; return v; }
 
@@ -782,14 +1147,25 @@ namespace Wasteland
                     style.normal.textColor = AttackColor;
                     GUI.Label(at, "ATTACK-MOVE", style);
                     break;
+                case Mode.Attack:
+                    style.normal.textColor = AttackColor;
+                    GUI.Label(new Rect(at.x, at.y, 460f, 24f), "ATTACK: click a unit, building or pipe (even yours), or the ground", style);
+                    break;
+                case Mode.Repair:
+                    style.normal.textColor = GatherColor;
+                    GUI.Label(new Rect(at.x, at.y, 420f, 24f), "REPAIR: click one of your buildings (costs scrap)", style);
+                    break;
                 case Mode.PlaceBuilding:
                 {
                     style.normal.textColor = ghostValid ? MoveColor : AttackColor;
-                    string pipeNote = ghostRoute == null ? (routeAlt ? "  - unconnected (Alt)" : "  - no pipe route: its own separate network")
+                    string pipeNote = Placing.Gate ? "  - gates need no pipe"
+                                    : ghostRoute == null ? (routeAlt ? "  - unconnected (Alt)" : "  - no pipe route: its own separate network")
                                     : ghostRoute.Count == 0 ? "  - touches your network"
                                     : "  - includes " + ghostRoute.Count + " tiles of pipe";
-                    string problem = ghostValid ? "" : Placing.BuiltOn != null && !World.CanPlaceBuilding(driver.LocalPlayer, Placing, ghostX, ghostY)
-                        ? "  (must sit on a free " + Placing.BuiltOn.Name.ToLowerInvariant() + ")" : "  (blocked or can't afford)";
+                    string problem = ghostValid ? "" : Placing.Requires != null && !World.HasFinished(driver.LocalPlayer, Placing.Requires)
+                        ? "  (needs a finished " + Placing.Requires.Name.ToLowerInvariant() + ")"
+                        : Placing.BuiltOn != null && !World.CanPlaceBuilding(driver.LocalPlayer, Placing, ghostX, ghostY)
+                        ? "  (must sit on a free " + Placing.BuiltOn.Name.ToLowerInvariant() + ")" : "  (blocked, or can't afford the pipe)";
                     var wide = new Rect(at.x, at.y, 640f, 24f);
                     GUI.Label(wide, Placing.Name + "  " + EconomyHUD.CostText(World.Data, GhostCost ?? Placing.Cost) + "  ·  " +
                                     EconomyHUD.PowerText(Placing).ToLowerInvariant() + pipeNote + problem, style);
@@ -797,12 +1173,15 @@ namespace Wasteland
                 }
                 case Mode.PipeStart:
                     style.normal.textColor = MoveColor;
-                    GUI.Label(at, "PIPE: click where it starts", style);
+                    GUI.Label(at, LineName(Laying) + ": click where it starts", style);
                     break;
                 case Mode.PipeEnd:
                     style.normal.textColor = PreviewPipeValid ? MoveColor : AttackColor;
-                    GUI.Label(at, "PIPE: " + PreviewPipeTiles + " tiles, " + EconomyHUD.CostText(World.Data, World.PipeCost(PreviewPipeTiles)) +
-                                  (PreviewPipeValid ? "" : "  (blocked or can't afford)"), style);
+                    string lineCost = Laying == LineKind.Wall ? (PreviewPipeTiles * World.WallTileCost) + " scrap from the scavengers' loads"
+                                    : EconomyHUD.CostText(World.Data, World.LineCost(Laying, PreviewPipeTiles));
+                    GUI.Label(new Rect(at.x, at.y, 520f, 24f), LineName(Laying) + ": " + PreviewPipeTiles + " tiles, " + lineCost +
+                                  (PreviewPipeValid ? (PreviewWallBlocked > 0 ? "  (" + PreviewWallBlocked + " blocked, skipped)" : "")
+                                                    : Laying == LineKind.Wall ? "  (nothing here can be walled)" : "  (blocked or can't afford)"), style);
                     break;
             }
 

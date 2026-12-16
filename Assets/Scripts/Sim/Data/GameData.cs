@@ -24,15 +24,27 @@ namespace Wasteland.Sim
         public int TypeId;          // 1-based
         public string Key;
         public string Name;
-        public ResourceType Resource;
+        public ResourceType Resource;     // null for a site that yields nothing (harvest = none)
         public bool HarvestedByWorkers;   // false: needs its extractor building on top
-        public string ExtractorKey;       // harvest = building: which building
+        public string ExtractorKey;       // harvest = building: which building (none for a site)
         public int Amount;          // how much each one holds; 0 = never runs out
         public int StartAmount;     // for the ones placed beside each base (defaults to Amount)
         public int Carry;           // workers: brought home per trip
         public Fix GatherTime;      // workers: seconds to fill up
         public int Width = 1, Height = 1; // tiles
         public bool Blocks;               // units must go around it
+        public bool PerTile;              // per_tile = yes: 'amount' is per tile of the thing's footprint (ruins)
+        public int BaseAmount;            // base_amount: per_tile sources hold this on top of amount x tiles (ruins)
+        public int[] Amounts;             // amounts = 60 100 ...: scattered ones each hold one of these (picked at map generation)
+        public int[] StartAmounts;        // start_amounts = ...: the base fields, in order (each field gets the same set)
+
+        /// <summary>What a scattered one holds, from its generation roll (0-999).</summary>
+        public int AmountFor(int roll) =>
+            Amounts != null && Amounts.Length > 0 ? Amounts[(roll < 0 ? 0 : roll > 999 ? 999 : roll) * Amounts.Length / 1000] : Amount;
+
+        /// <summary>What the slot'th one of a base field holds.</summary>
+        public int StartAmountFor(int slot) =>
+            StartAmounts != null && StartAmounts.Length > 0 ? StartAmounts[(slot < 0 ? 0 : slot) % StartAmounts.Length] : StartAmount;
 
         /// <summary>Building-extracted sources with amount 0 never run out. (Salvage also has amount 0 in the data,
         /// but each pile gets its own amount when something is destroyed.)</summary>
@@ -53,6 +65,25 @@ namespace Wasteland.Sim
         public Fix SalvageFraction;  // of scrap cost, left as a salvage pile on destruction
         public Fix IdleLeash;        // world units an idle unit will chase before returning
         public int PipeHp;
+        public Fix RepairCost;       // fraction of a building's scrap cost that a full repair (empty to full) costs
+    }
+
+    /// <summary>Road numbers ([roads] section): laid by workers like pipes; ground units move faster on them.</summary>
+    public sealed class RoadSettings
+    {
+        public ResourceCost CostPerTile;
+        public Fix BuildTimePerTile;
+        public Fix Speed;   // movement multiplier on a finished road tile
+        public int Hp;
+    }
+
+    /// <summary>Wall numbers ([walls] section): laid by workers like pipes; a finished wall tile blocks ground units.</summary>
+    public sealed class WallSettings
+    {
+        public ResourceCost CostPerTile;
+        public Fix BuildTimePerTile;
+        public int Hp;
+        public Fix Armor;
     }
 
     /// <summary>Pipe numbers ([pipes] section).</summary>
@@ -97,7 +128,15 @@ namespace Wasteland.Sim
         public Fix WeaponDamage;        // 0 = unarmed
         public Fix WeaponRange;
         public Fix WeaponCooldown;      // seconds
+        public bool Flying;             // flies over ruins and buildings; sees and shoots over them
+        public string Projectile = "";  // how its shots look (visual only): "" = tracer, "shell" = a visible shell in flight
+        public bool Turret;             // turret = yes: only its turret turns to shoot; the hull keeps its heading
+        public BuildingArchetype Requires; // requires = ...: can only be trained while you own a finished one of these
+        public Fix HealRate;            // heal_rate: hp per second it mends one nearby friendly unit (mechanics), on the move
+        public Fix HealRange;           // heal_range: how close that unit must be
+        public string WeaponType = "kinetic"; // damage type, e.g. kinetic (bullets), explosive; resisted per type
         public readonly Dictionary<string, Fix> BonusVs = new Dictionary<string, Fix>();
+        public readonly Dictionary<string, Fix> Resist = new Dictionary<string, Fix>(); // damage type -> fraction blocked
 
         public bool HasWeapon => WeaponDamage > Fix.Zero;
         public bool CanHarvest(SourceType source) => Harvests.Contains(source);
@@ -105,6 +144,21 @@ namespace Wasteland.Sim
     }
 
     /// <summary>A kind of building, read from GameData.txt ([building key] sections).</summary>
+    /// <summary>
+    /// [upgrade key]: something a unit can carry once it has received it (from a network with a building that
+    /// grants it - see BuildingArchetype.Grants). Each unit keeps its own set; nothing is lost if the building goes.
+    /// </summary>
+    public sealed class UpgradeType
+    {
+        public int Index;                     // 0-based; the bit in SimUnit.Upgrades
+        public string Key;
+        public string Name;
+        public string Description = "";
+        public Fix SpeedMultiplier = Fix.One; // speed = 1.25: moves 25% faster
+        public bool FireWhileMoving;          // fire_while_moving = yes: shoots what's in range while driving
+        public int Bit => 1 << Index;
+    }
+
     public sealed class BuildingArchetype
     {
         public int TypeId;
@@ -116,7 +170,9 @@ namespace Wasteland.Sim
         public int PowerSupply;
         public int PowerDemand;
         public bool Buildable;
+        public bool Gate;                 // gate = yes: its owner's units pass through it, everyone else's are blocked
         public string Hotkey = "";
+        public string Category = "economy"; // build-menu tab: economy, defense or military
         public SourceType BuiltOn;        // must sit exactly on one of these (a refinery on a gas deposit)
         public ResourceType Produces;     // extractors: what they pipe into their network
         public Fix ProductionRate;        // per second, at full power
@@ -124,10 +180,29 @@ namespace Wasteland.Sim
         public Fix UnloadTime;            // drop-offs: seconds to unload at full power
         public Fix UnpoweredUnloadTime;   // ... with no power
         public readonly List<UnitArchetype> Trains = new List<UnitArchetype>();
+        public BuildingArchetype Requires;  // must own a finished one of these before placing this
+        public Fix UpgradeDamage;           // fraction added to all your units' weapon damage (0.15 = +15%)
+        public Fix UpgradeRange;            // world units added to all your units' weapon range
+        public readonly List<UpgradeType> Grants = new List<UpgradeType>(); // grants = ...: upgrades its network hands out to units
 
         public Fix Hp;
         public Fix Armor;
         public Fix Vision;
+        public readonly Dictionary<string, Fix> Resist = new Dictionary<string, Fix>(); // damage type -> fraction blocked
+
+        // Defensive buildings: a weapon, fired from the building's centre at the best enemy in range (needs power).
+        public Fix WeaponDamage;        // 0 = unarmed
+        public Fix WeaponRange;         // world units, from the centre
+        public Fix WeaponCooldown;
+        public string WeaponType = "kinetic";
+        public string Projectile = "";
+        public readonly Dictionary<string, Fix> BonusVs = new Dictionary<string, Fix>();
+        public bool HasWeapon => WeaponDamage > Fix.Zero;
+        public Fix Bonus(string armorClass) => BonusVs.TryGetValue(armorClass, out var b) ? b : Fix.One;
+
+        // Repair buildings: hp per second to the most damaged of your units standing still within heal_range.
+        public Fix HealRate;
+        public Fix HealRange;
 
         public bool AcceptsDropOff(ResourceType r) => DropOff.Contains(r);
     }
@@ -142,6 +217,10 @@ namespace Wasteland.Sim
         public int Refineries;
         public int FieldWrecks;
         public int ExpansionDeposits;
+        public int BaseIronSites;
+        public int ExpansionIronSites;
+        public int BaseRadioactiveSites;
+        public int ExpansionRadioactiveSites;
     }
 
     /// <summary>
@@ -157,8 +236,11 @@ namespace Wasteland.Sim
         public readonly List<SourceType> Sources = new List<SourceType>();
         public readonly List<UnitArchetype> Units = new List<UnitArchetype>();
         public readonly List<BuildingArchetype> Buildings = new List<BuildingArchetype>();
+        public readonly List<UpgradeType> Upgrades = new List<UpgradeType>();
         public readonly StartSettings Start = new StartSettings();
         public readonly PipeSettings Pipes = new PipeSettings();
+        public readonly RoadSettings Roads = new RoadSettings();
+        public readonly WallSettings Walls = new WallSettings();
         public readonly MapSettings Map = new MapSettings();
         public readonly CombatSettings Combat = new CombatSettings();
         public ulong Hash { get; private set; }
@@ -175,7 +257,9 @@ namespace Wasteland.Sim
         public UnitArchetype WorkerType => Units.Find(u => u.IsWorker);
 
         /// <summary>The building players start with (the first building that takes drop-offs).</summary>
-        public BuildingArchetype HeadquartersType => Buildings.Find(b => b.DropOff.Count > 0);
+        /// <summary>The Command HQ: the depository that trains workers (a scrap depot also takes drop-offs but isn't one).</summary>
+        public BuildingArchetype HeadquartersType =>
+            Buildings.Find(b => b.DropOff.Count > 0 && b.Trains.Exists(t => t.IsWorker)) ?? Buildings.Find(b => b.DropOff.Count > 0);
 
         // ---------- Parsing ----------
 
@@ -214,10 +298,10 @@ namespace Wasteland.Sim
                     TypeId = data.Sources.Count + 1,
                     Key = s.Key,
                     Name = s.Text("name"),
-                    Resource = data.FindResource(s, s.Text("resource"), "resource"),
                     Amount = s.Int("amount")
                 };
                 string harvest = s.Text("harvest").ToLowerInvariant();
+                if (harvest != "none") src.Resource = data.FindResource(s, s.Text("resource"), "resource");
                 if (harvest == "workers")
                 {
                     src.HarvestedByWorkers = true;
@@ -227,10 +311,14 @@ namespace Wasteland.Sim
                         throw new DataException(s.Line, s.Where + " carry and gather_time must be above 0 (and amount not negative)");
                 }
                 else if (harvest == "building") src.ExtractorKey = s.Text("extractor");
-                else throw new DataException(s.Lines["harvest"], s.Where + " 'harvest' should be workers or building");
+                else if (harvest != "none") throw new DataException(s.Lines["harvest"], s.Where + " 'harvest' should be workers, building or none");
                 if (s.Values.ContainsKey("size")) s.Size("size", out src.Width, out src.Height);
                 src.Blocks = s.Flag("blocks", src.HarvestedByWorkers);
+                src.PerTile = s.Flag("per_tile", false);
                 src.StartAmount = s.Values.ContainsKey("start_amount") ? s.Int("start_amount") : src.Amount;
+                src.BaseAmount = s.Values.ContainsKey("base_amount") ? s.Int("base_amount") : 0;
+                src.Amounts = IntList(s, "amounts");
+                src.StartAmounts = IntList(s, "start_amounts");
                 data.Sources.Add(src);
             }
 
@@ -246,7 +334,8 @@ namespace Wasteland.Sim
                     AcquireRange = s.Number("acquire_range"),
                     Cost = data.ParseCost(s, "cost"),
                     TrainTime = s.Number("train_time"),
-                    IsWorker = s.Flag("worker", false)
+                    IsWorker = s.Flag("worker", false),
+                    Flying = s.Flag("flying", false)
                 };
                 if (u.IsWorker)
                 {
@@ -259,6 +348,11 @@ namespace Wasteland.Sim
                         u.Harvests.Add(src);
                     }
                 }
+                if (s.Values.ContainsKey("heal_rate"))
+                {
+                    u.HealRate = s.Number("heal_rate");
+                    u.HealRange = s.Number("heal_range");
+                }
                 u.Hp = s.Number("hp");
                 u.Armor = s.Number("armor");
                 u.ArmorClass = s.Text("armor_class").ToLowerInvariant();
@@ -268,6 +362,9 @@ namespace Wasteland.Sim
                     u.WeaponDamage = s.Number("weapon_damage");
                     u.WeaponRange = s.Number("weapon_range");
                     u.WeaponCooldown = s.Number("weapon_cooldown");
+                    if (s.Values.ContainsKey("weapon_type")) u.WeaponType = s.Text("weapon_type").ToLowerInvariant();
+                    if (s.Values.ContainsKey("projectile")) u.Projectile = s.Text("projectile").ToLowerInvariant();
+                    u.Turret = s.Flag("turret", false);
                     if (s.Values.ContainsKey("bonus_vs"))
                     {
                         foreach (var part in s.List("bonus_vs"))
@@ -281,10 +378,21 @@ namespace Wasteland.Sim
                     if (u.WeaponRange <= Fix.Zero || u.WeaponCooldown <= Fix.Zero)
                         throw new DataException(s.Line, s.Where + " weapon_range and weapon_cooldown must be above 0");
                 }
+                ParseResist(s, u.Resist);
                 if (u.Hp <= Fix.Zero) throw new DataException(s.Line, s.Where + " hp must be above 0");
                 if (u.Speed <= Fix.Zero || u.Radius <= Fix.Zero || u.Radius >= Fix.One)
                     throw new DataException(s.Line, s.Where + " needs speed above 0 and radius between 0 and 1 (units must fit in a tile)");
                 data.Units.Add(u);
+            }
+
+            foreach (var s in sections.FindAll(x => x.Kind == "upgrade"))
+            {
+                if (data.Upgrades.Count >= 30) throw new DataException(s.Line, s.Where + ": at most 30 kinds of [upgrade]");
+                var up = new UpgradeType { Index = data.Upgrades.Count, Key = s.Key, Name = s.Values.ContainsKey("name") ? s.Text("name") : s.Key };
+                if (s.Values.ContainsKey("description")) up.Description = s.Text("description");
+                if (s.Values.ContainsKey("speed")) up.SpeedMultiplier = s.Number("speed");
+                up.FireWhileMoving = s.Flag("fire_while_moving", false);
+                data.Upgrades.Add(up);
             }
 
             foreach (var s in sections.FindAll(x => x.Kind == "building"))
@@ -299,12 +407,31 @@ namespace Wasteland.Sim
                     PowerSupply = s.Int("power_supply"),
                     PowerDemand = s.Int("power_demand"),
                     Buildable = s.Flag("buildable", true),
-                    Hotkey = s.Values.TryGetValue("hotkey", out var hk) ? hk.ToUpperInvariant() : ""
+                    Gate = s.Flag("gate", false),
+                    Hotkey = s.Values.TryGetValue("hotkey", out var hk) ? hk.ToUpperInvariant() : "",
+                    Category = s.Values.TryGetValue("category", out var cat) ? cat.Trim().ToLowerInvariant() : "economy"
                 };
                 s.Size("size", out b.Width, out b.Height);
                 b.Hp = s.Number("hp");
                 b.Armor = s.Number("armor");
                 b.Vision = s.Number("vision");
+                ParseResist(s, b.Resist);
+                if (s.Values.ContainsKey("weapon_damage"))
+                {
+                    b.WeaponDamage = s.Number("weapon_damage");
+                    b.WeaponRange = s.Number("weapon_range");
+                    b.WeaponCooldown = s.Number("weapon_cooldown");
+                    if (s.Values.ContainsKey("weapon_type")) b.WeaponType = s.Text("weapon_type").ToLowerInvariant();
+                    if (s.Values.ContainsKey("projectile")) b.Projectile = s.Text("projectile").ToLowerInvariant();
+                    if (s.Values.ContainsKey("bonus_vs")) ParseBonus(s, b.BonusVs);
+                    if (b.WeaponRange <= Fix.Zero || b.WeaponCooldown <= Fix.Zero)
+                        throw new DataException(s.Line, s.Where + " weapon_range and weapon_cooldown must be above 0");
+                }
+                if (s.Values.ContainsKey("heal_rate"))
+                {
+                    b.HealRate = s.Number("heal_rate");
+                    b.HealRange = s.Number("heal_range");
+                }
                 if (b.Hp <= Fix.Zero) throw new DataException(s.Line, s.Where + " hp must be above 0");
                 if (s.Values.ContainsKey("built_on"))
                 {
@@ -326,6 +453,20 @@ namespace Wasteland.Sim
                     b.UnloadTime = s.Number("unload_time");
                     b.UnpoweredUnloadTime = s.Number("unpowered_unload_time");
                 }
+                if (s.Values.ContainsKey("upgrade"))
+                {
+                    var p = s.Text("upgrade").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (p.Length != 2 || !TryParseFix(p[1], out var amount) || (p[0] != "damage" && p[0] != "range"))
+                        throw new DataException(s.Lines["upgrade"], s.Where + " 'upgrade' should look like damage 0.15 or range 2");
+                    if (p[0] == "damage") b.UpgradeDamage = amount; else b.UpgradeRange = amount;
+                }
+                if (s.Values.ContainsKey("grants"))
+                    foreach (var key in s.List("grants"))
+                    {
+                        var up = data.Upgrades.Find(x => x.Key == key);
+                        if (up == null) throw new DataException(s.Lines["grants"], s.Where + " grants '" + key + "', but there's no [upgrade " + key + "]");
+                        b.Grants.Add(up);
+                    }
                 if (s.Values.ContainsKey("trains"))
                 {
                     foreach (var key in s.List("trains"))
@@ -338,6 +479,26 @@ namespace Wasteland.Sim
                 data.Buildings.Add(b);
             }
 
+            // requires = ... can name any building, so it's resolved once they're all read.
+            foreach (var s in sections.FindAll(x => x.Kind == "building"))
+            {
+                if (!s.Values.ContainsKey("requires")) continue;
+                var b = data.Buildings.Find(x => x.Key == s.Key);
+                b.Requires = data.Buildings.Find(x => x.Key == s.Text("requires"));
+                if (b.Requires == null || b.Requires == b)
+                    throw new DataException(s.Lines["requires"], s.Where + " requires '" + s.Text("requires") + "', but there's no other [building " + s.Text("requires") + "]");
+            }
+
+            // A unit's requires = ... names a building, so it's resolved once those are read too.
+            foreach (var s in sections.FindAll(x => x.Kind == "unit"))
+            {
+                if (!s.Values.ContainsKey("requires")) continue;
+                var u = data.Units.Find(x => x.Key == s.Key);
+                u.Requires = data.Buildings.Find(x => x.Key == s.Text("requires"));
+                if (u.Requires == null)
+                    throw new DataException(s.Lines["requires"], s.Where + " requires '" + s.Text("requires") + "', but there's no [building " + s.Text("requires") + "]");
+            }
+
             Section start = sections.Find(s => s.Kind == "start") ?? throw new DataException("missing [start] section");
             data.Start.Scavengers = start.Int("scavengers");
             data.Start.ScoutBikes = start.Int("scout_bikes");
@@ -346,6 +507,10 @@ namespace Wasteland.Sim
             data.Start.Refineries = start.Int("refineries");
             data.Start.FieldWrecks = start.Int("field_wrecks");
             data.Start.ExpansionDeposits = start.Int("expansion_deposits");
+            data.Start.BaseIronSites = start.Values.ContainsKey("base_iron_sites") ? start.Int("base_iron_sites") : 0;
+            data.Start.ExpansionIronSites = start.Values.ContainsKey("expansion_iron_sites") ? start.Int("expansion_iron_sites") : 0;
+            data.Start.BaseRadioactiveSites = start.Values.ContainsKey("base_radioactive_sites") ? start.Int("base_radioactive_sites") : 0;
+            data.Start.ExpansionRadioactiveSites = start.Values.ContainsKey("expansion_radioactive_sites") ? start.Int("expansion_radioactive_sites") : 0;
 
             Section map = sections.Find(s => s.Kind == "map") ?? throw new DataException("missing [map] section");
             data.Map.SandboxSize = map.Int("sandbox_size");
@@ -357,14 +522,27 @@ namespace Wasteland.Sim
             data.Combat.SalvageFraction = combat.Number("salvage_fraction");
             data.Combat.IdleLeash = combat.Number("idle_leash");
             data.Combat.PipeHp = combat.Int("pipe_hp");
+            data.Combat.RepairCost = combat.Values.ContainsKey("repair_cost") ? combat.Number("repair_cost") : Fix.Half;
 
             Section pipes = sections.Find(s => s.Kind == "pipes") ?? throw new DataException("missing [pipes] section");
             data.Pipes.CostPerTile = data.ParseCost(pipes, "cost_per_tile");
             data.Pipes.BuildTimePerTile = pipes.Number("build_time_per_tile");
 
+            // Roads and walls (optional sections; sensible defaults if a data file predates them).
+            Section roads = sections.Find(s => s.Kind == "roads");
+            data.Roads.CostPerTile = roads != null && roads.Values.ContainsKey("cost_per_tile") ? data.ParseCost(roads, "cost_per_tile") : new ResourceCost(data.Resources.Count);
+            data.Roads.BuildTimePerTile = roads != null && roads.Values.ContainsKey("build_time_per_tile") ? roads.Number("build_time_per_tile") : Fix.One;
+            data.Roads.Speed = roads != null && roads.Values.ContainsKey("speed") ? roads.Number("speed") : Fix.Ratio(13, 10);
+            data.Roads.Hp = roads != null && roads.Values.ContainsKey("hp") ? roads.Int("hp") : 80;
+            Section walls = sections.Find(s => s.Kind == "walls");
+            data.Walls.CostPerTile = walls != null && walls.Values.ContainsKey("cost_per_tile") ? data.ParseCost(walls, "cost_per_tile") : new ResourceCost(data.Resources.Count);
+            data.Walls.BuildTimePerTile = walls != null && walls.Values.ContainsKey("build_time_per_tile") ? walls.Number("build_time_per_tile") : Fix.FromInt(3);
+            data.Walls.Hp = walls != null && walls.Values.ContainsKey("hp") ? walls.Int("hp") : 300;
+            data.Walls.Armor = walls != null && walls.Values.ContainsKey("armor") ? walls.Number("armor") : Fix.FromInt(3);
+
             foreach (var src in data.Sources)
             {
-                if (src.HarvestedByWorkers) continue;
+                if (src.HarvestedByWorkers || src.Resource == null) continue;
                 var ex = data.Buildings.Find(b => b.Key == src.ExtractorKey);
                 if (ex == null || ex.BuiltOn != src)
                     throw new DataException("[source " + src.Key + "] extractor '" + src.ExtractorKey + "' needs a [building " + src.ExtractorKey + "] with built_on = " + src.Key);
@@ -381,6 +559,42 @@ namespace Wasteland.Sim
 
             data.Hash = Fingerprint(lines);
             return data;
+        }
+
+        /// <summary>An optional list of whole numbers ("60 100 150" or "60, 100, 150"); null when absent.</summary>
+        static int[] IntList(Section s, string name)
+        {
+            if (!s.Values.TryGetValue(name, out var v)) return null;
+            var parts = v.Replace(",", " ").Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var result = new int[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+                if (!int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out result[i]) || result[i] < 0)
+                    throw new DataException(s.Lines[name], s.Where + " '" + name + "' should be whole numbers, like 60 100 150");
+            return result;
+        }
+
+        static void ParseBonus(Section s, Dictionary<string, Fix> into)
+        {
+            foreach (var part in s.List("bonus_vs"))
+            {
+                var p = part.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (p.Length != 2 || !TryParseFix(p[1], out var mult))
+                    throw new DataException(s.Lines["bonus_vs"], s.Where + " 'bonus_vs' should look like light 1.5, vehicle 0.6");
+                into[p[0].ToLowerInvariant()] = mult;
+            }
+        }
+
+        /// <summary>"resist = kinetic 0.33, fire 0.5": the fraction of each damage type that's blocked (0 to 1).</summary>
+        static void ParseResist(Section s, Dictionary<string, Fix> into)
+        {
+            if (!s.Values.ContainsKey("resist")) return;
+            foreach (var part in s.List("resist"))
+            {
+                var p = part.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (p.Length != 2 || !TryParseFix(p[1], out var f) || f < Fix.Zero || f > Fix.One)
+                    throw new DataException(s.Lines["resist"], s.Where + " 'resist' should look like kinetic 0.33 (a fraction from 0 to 1)");
+                into[p[0].ToLowerInvariant()] = f;
+            }
         }
 
         ResourceType FindResource(Section s, string key, string field)

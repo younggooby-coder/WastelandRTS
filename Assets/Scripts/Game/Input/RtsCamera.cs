@@ -5,14 +5,14 @@ namespace Wasteland
 {
     /// <summary>
     /// Angled top-down RTS camera.
-    /// Arrow keys or the screen edge pan, scroll zooms, [ and ] or middle-mouse drag rotate,
+    /// Arrow keys, WASD (in the WASD control scheme; not while Ctrl is held) or the screen edge pan, scroll zooms, [ and ] or middle-mouse drag rotate,
     /// Home (or Space) jumps back to your start area.
     /// </summary>
     public class RtsCamera : MonoBehaviour
     {
         [Header("Angle and zoom")]
         public float pitch = 55f;
-        public float yaw = 45f;
+        public float yaw = 0f;      // 0 = looking north, map lined up with the screen
         public float distance = 55f;
         public float minDistance = 16f;
         public float maxDistance = 130f;
@@ -58,12 +58,19 @@ namespace Wasteland
             float dt = Time.unscaledDeltaTime;
 
             Vector3 pan = Vector3.zero;
-            if (keyboard != null)
+            if (keyboard != null && !ChatHUD.IsTyping) // typing in chat: keys don't move the camera
             {
                 if (keyboard.leftArrowKey.isPressed) pan.x -= 1f;
                 if (keyboard.rightArrowKey.isPressed) pan.x += 1f;
                 if (keyboard.downArrowKey.isPressed) pan.z -= 1f;
                 if (keyboard.upArrowKey.isPressed) pan.z += 1f;
+                if (ControlScheme.Wasd && !keyboard.ctrlKey.isPressed && !keyboard.altKey.isPressed)
+                {
+                    if (keyboard.aKey.isPressed) pan.x -= 1f;
+                    if (keyboard.dKey.isPressed) pan.x += 1f;
+                    if (keyboard.sKey.isPressed) pan.z -= 1f;
+                    if (keyboard.wKey.isPressed) pan.z += 1f;
+                }
                 if (keyboard.leftBracketKey.isPressed) yaw += rotateSpeed * dt;
                 if (keyboard.rightBracketKey.isPressed) yaw -= rotateSpeed * dt;
                 if (keyboard.homeKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame) focus = home;

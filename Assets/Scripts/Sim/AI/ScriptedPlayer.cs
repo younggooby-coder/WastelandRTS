@@ -7,9 +7,9 @@ namespace Wasteland.Sim
     /// in Phase 5). It only looks at the world and issues commands, exactly like a human player, so everything it
     /// does is recorded in replays. Build order:
     ///   1. Every worker gathers; the depository keeps training workers (rallied onto the scrap) up to TargetWorkers.
-    ///   2. A garage, placed touching the base so it joins its network.
+    ///   2. A factory, placed touching the base so it joins its network.
     ///   3. A refinery on the base's second gas deposit, with a pipe run to it.
-    ///   4. Vehicles from the garage; another windmill whenever the network is short of power.
+    ///   4. Vehicles from the factory; another windmill whenever the network is short of power.
     /// With AttackWaves on (the sandbox's computer opponent), it also fights:
     ///   - when enough idle vehicles have gathered, they attack-move on the enemy depository (each wave bigger);
     ///   - when enemies come near its depository, every idle vehicle goes to meet them.
@@ -26,7 +26,7 @@ namespace Wasteland.Sim
         public readonly int Player;
         readonly SimWorld world;
         readonly GameData data;
-        readonly BuildingArchetype windmill, garage, refinery;
+        readonly BuildingArchetype windmill, factory, refinery;
         int sequence;
         int nextThink;
 
@@ -42,7 +42,7 @@ namespace Wasteland.Sim
             sequence = sequenceBase;
             data = world.Data;
             windmill = data.Building("windmill");
-            garage = data.Building("garage");
+            factory = data.Building("factory");
             refinery = data.Building(data.Source("gas_deposit").ExtractorKey);
         }
 
@@ -61,17 +61,17 @@ namespace Wasteland.Sim
             PutIdleWorkersToWork(hq);
             TrainWorkers(hq, net);
 
-            int garages = Count(garage, false), refineries = Count(refinery, false);
+            int factories = Count(factory, false), refineries = Count(refinery, false);
             bool sitePending = HasUnfinished();
 
             if (!sitePending)
             {
-                if (garages < 1) { if (Build(garage, net, hq)) Note("placed garage"); }
+                if (factories < 1) { if (Build(factory, net, hq)) Note("placed factory"); }
                 else if (refineries < 2) { if (BuildRefinery(net, hq)) Note("placed refinery on the second gas deposit"); }
                 else if (net.PowerRatio < Fix.One) { if (Build(windmill, net, hq)) Note("placed another windmill (power short)"); }
             }
 
-            TrainVehicles(net);
+            if (!HasUnpaidSite()) TrainVehicles(net); // save up for the building first
             if (AttackWaves) Fight(hq);
         }
 
@@ -129,6 +129,12 @@ namespace Wasteland.Sim
             int n = 0;
             foreach (var b in world.Buildings) if (b.Owner == Player && b.Type == type && (b.IsComplete || !completeOnly)) n++;
             return n;
+        }
+
+        bool HasUnpaidSite()
+        {
+            foreach (var b in world.Buildings) if (b.Owner == Player && !b.Paid) return true;
+            return false;
         }
 
         bool HasUnfinished()
@@ -189,7 +195,7 @@ namespace Wasteland.Sim
         {
             foreach (var b in world.Buildings)
             {
-                if (b.Owner != Player || b.Type != garage || !b.IsComplete || b.Queue.Count >= 2) continue;
+                if (b.Owner != Player || b.Type != factory || !b.IsComplete || b.Queue.Count >= 2) continue;
                 var bnet = world.NetworkOf(b);
                 if (bnet == null) continue;
                 // Alternate bikes and trucks every 10 seconds.
@@ -211,11 +217,12 @@ namespace Wasteland.Sim
             return best;
         }
 
-        /// <summary>Places a building touching one already in the network (so it's connected without pipes).</summary>
+        /// <summary>Places a building one tile away from one already in the network (buildings need a tile of gap);
+        /// placing it lays the one-tile pipe across the gap automatically.</summary>
         bool Build(BuildingArchetype type, PowerNetwork net, SimBuilding hq)
         {
             if (!net.CanAfford(type.Cost)) return false;
-            if (!FindSpotTouching(net, type, hq.Center, out int x, out int y)) return false;
+            if (!FindSpotBeside(net, type, hq.Center, out int x, out int y)) return false;
 
             var spot = new FixVec2(MapGrid.TileSize * x, MapGrid.TileSize * y);
             var builder = PickBuilder(spot);
@@ -224,23 +231,27 @@ namespace Wasteland.Sim
             return true;
         }
 
-        bool FindSpotTouching(PowerNetwork net, BuildingArchetype type, FixVec2 center, out int bestX, out int bestY)
+        const int Gap = 1;
+
+        bool FindSpotBeside(PowerNetwork net, BuildingArchetype type, FixVec2 center, out int bestX, out int bestY)
         {
             bestX = bestY = 0;
             Fix bestDistance = Fix.MaxValue;
             foreach (var b in net.Buildings)
             {
-                // Every position where the new footprint shares an edge with b.
-                for (int x = b.X - type.Width; x <= b.X + b.Width; x++)
+                // Every position where the new footprint faces an edge of b across exactly one tile of gap.
+                for (int x = b.X - type.Width - Gap; x <= b.X + b.Width + Gap; x++)
                 {
-                    for (int y = b.Y - type.Height; y <= b.Y + b.Height; y++)
+                    for (int y = b.Y - type.Height - Gap; y <= b.Y + b.Height + Gap; y++)
                     {
-                        bool touchesX = (x + type.Width == b.X || x == b.X + b.Width) && y + type.Height > b.Y && y < b.Y + b.Height;
-                        bool touchesY = (y + type.Height == b.Y || y == b.Y + b.Height) && x + type.Width > b.X && x < b.X + b.Width;
-                        if (!touchesX && !touchesY) continue;
+                        bool facesX = (x + type.Width + Gap == b.X || x == b.X + b.Width + Gap) && y + type.Height > b.Y && y < b.Y + b.Height;
+                        bool facesY = (y + type.Height + Gap == b.Y || y == b.Y + b.Height + Gap) && x + type.Width > b.X && x < b.X + b.Width;
+                        if (!facesX && !facesY) continue;
                         if (!world.CanPlaceBuilding(Player, type, x, y) || NearResources(x, y, type)) continue;
                         Fix d = FixVec2.SqrDistance(center, new FixVec2(MapGrid.TileSize * x, MapGrid.TileSize * y));
-                        if (d < bestDistance) { bestDistance = d; bestX = x; bestY = y; }
+                        if (d >= bestDistance) continue;
+                        if (world.FindPipeRoute(Player, x, y, type.Width, type.Height) == null) continue; // must be able to pipe it in
+                        bestDistance = d; bestX = x; bestY = y;
                     }
                 }
             }

@@ -33,13 +33,13 @@ namespace Wasteland.Sim
                 var order = unit.CurrentOrder;
                 if (order == null || unit.Engaged || order.IsWork || order.Type == OrderType.Attack || !unit.IsAlive) continue; // work and attack orders move elsewhere
 
-                Fix step = unit.Type.Speed * TickDuration;
+                Fix step = StepOf(unit);
                 FixVec2 toSpot = order.Target - unit.Position;
                 Fix distance = toSpot.Magnitude;
 
                 if (distance <= step)
                 {
-                    if (!Map.IsBlocked(order.Target)) unit.Position = order.Target;
+                    if (unit.Type.Flying || !Map.IsBlockedFor(unit.Owner, order.Target)) unit.Position = order.Target;
                     CompleteOrder(unit, false);
                     continue;
                 }
@@ -71,20 +71,24 @@ namespace Wasteland.Sim
         bool ChooseAim(SimUnit unit, UnitOrder order, Fix distance, out FixVec2 aim)
         {
             aim = order.Target;
-            if (distance <= DirectRange && Pathfinder.LineIsClear(unit.Position, order.Target)) return true;
+            if (unit.Type.Flying) return true; // flies straight over everything
+            // Straight at the spot only if the unit's whole body fits past everything on the way, and it isn't
+            // already pressed against something (then it follows the field, which goes around).
+            if (distance <= DirectRange && unit.StuckTicks < StuckFollowFieldTicks &&
+                Pathfinder.PathIsClear(unit.Position, order.Target, unit.Type.Radius, unit.Owner)) return true;
 
             // Something was built on the goal tile since the order was given: re-aim at the nearest open tile.
-            if (Map.IsBlocked(order.GoalX, order.GoalY) &&
-                Pathfinder.NearestWalkable(order.GoalX, order.GoalY, out int gx, out int gy))
+            if (Map.IsBlockedFor(unit.Owner, order.GoalX, order.GoalY) &&
+                Pathfinder.NearestWalkable(order.GoalX, order.GoalY, out int gx, out int gy, unit.Owner))
             {
                 order.GoalX = gx;
                 order.GoalY = gy;
-                if (Map.IsBlocked(order.Target)) order.Target = Map.TileCenter(gx, gy);
+                if (Map.IsBlockedFor(unit.Owner, order.Target)) order.Target = Map.TileCenter(gx, gy);
             }
 
-            FlowField field = Pathfinder.GetField(order.GoalX, order.GoalY);
+            FlowField field = Pathfinder.GetField(order.GoalX, order.GoalY, unit.Owner);
             Map.WorldToTile(unit.Position, out int tx, out int ty);
-            if (!field.Reaches(tx, ty)) return Map.IsBlocked(tx, ty); // inside a wall: let the wall push sort it out
+            if (!field.Reaches(tx, ty)) return Map.IsBlockedFor(unit.Owner, tx, ty); // inside a wall: let the wall push sort it out
 
             // Look a few tiles down the field and aim at the farthest one in plain view. This smooths the
             // 8-direction grid into natural-looking lines and lets units cut across open ground.
@@ -95,7 +99,7 @@ namespace Wasteland.Sim
                 x = nx;
                 y = ny;
                 FixVec2 center = Map.TileCenter(x, y);
-                if (k > 0 && !Pathfinder.LineIsClear(unit.Position, center)) break;
+                if (k > 0 && !Pathfinder.PathIsClear(unit.Position, center, unit.Type.Radius, unit.Owner)) break;
                 aim = center;
             }
             return true;
@@ -132,11 +136,12 @@ namespace Wasteland.Sim
         void Resolve(SimUnit a, SimUnit b)
         {
             if (!a.IsAlive || !b.IsAlive) return;
+            if (a.Type.Flying != b.Type.Flying) return; // aircraft and ground units don't push each other
 
-            // Workers on a job pass through each other, so a busy wreck or depository never jams.
-            if (a.IsWorker && b.IsWorker && a.Owner == b.Owner &&
-                ((a.CurrentOrder != null && a.CurrentOrder.IsWork) || (b.CurrentOrder != null && b.CurrentOrder.IsWork)))
-                return;
+            // Workers on a job still keep apart (no stacking), but only ease out of each other's way, a quarter
+            // of the overlap each per tick, so a busy wreck or Command HQ never jams: they fan out around it.
+            bool soft = a.IsWorker && b.IsWorker && a.Owner == b.Owner &&
+                ((a.CurrentOrder != null && a.CurrentOrder.IsWork) || (b.CurrentOrder != null && b.CurrentOrder.IsWork));
 
             Fix minDistance = a.Type.Radius + b.Type.Radius;
             FixVec2 delta = b.Position - a.Position;
@@ -153,12 +158,13 @@ namespace Wasteland.Sim
             Fix aShare = Fix.Half, bShare = Fix.Half;
             if (aMoving && !bMoving) { aShare = Quarter; bShare = ThreeQuarters; }
             else if (!aMoving && bMoving) { aShare = ThreeQuarters; bShare = Quarter; }
+            if (soft) { aShare = Quarter; bShare = Quarter; }
 
             a.Position -= normal * (overlap * aShare);
             b.Position += normal * (overlap * bShare);
 
             // Meeting head-on: both step to their own right, like people in a corridor.
-            if (aMoving && bMoving && a.Facing.X * b.Facing.X + a.Facing.Y * b.Facing.Y < Fix.Zero)
+            if (!soft && aMoving && bMoving && a.Facing.X * b.Facing.X + a.Facing.Y * b.Facing.Y < Fix.Zero)
             {
                 Fix side = overlap * Quarter;
                 a.Position += new FixVec2(a.Facing.Y, -a.Facing.X) * side;
@@ -178,11 +184,11 @@ namespace Wasteland.Sim
         {
             foreach (var unit in units)
             {
-                ResolveWalls(unit);
+                if (!unit.Type.Flying) ResolveWalls(unit);
 
                 if (unit.IsMoving)
                 {
-                    Fix step = unit.Type.Speed * TickDuration;
+                    Fix step = StepOf(unit);
                     Fix moved = FixVec2.Distance(unit.Position, unit.PreviousPosition);
                     if (moved * 4 < step) unit.StuckTicks++;
                     else if (unit.StuckTicks > 0) unit.StuckTicks = unit.StuckTicks > 2 ? unit.StuckTicks - 2 : 0;
@@ -194,25 +200,26 @@ namespace Wasteland.Sim
         void ResolveWalls(SimUnit unit)
         {
             FixVec2 p = unit.Position;
+            int o = unit.Owner; // other players' gates are walls to this unit
 
             // Pushed into a ruin: undo the move, one axis at a time if that's enough.
-            if (Map.IsBlocked(p))
+            if (Map.IsBlockedFor(o, p))
             {
                 var keepX = new FixVec2(p.X, unit.PreviousPosition.Y);
                 var keepY = new FixVec2(unit.PreviousPosition.X, p.Y);
-                if (!Map.IsBlocked(keepX)) p = keepX;
-                else if (!Map.IsBlocked(keepY)) p = keepY;
-                else if (!Map.IsBlocked(unit.PreviousPosition)) p = unit.PreviousPosition;
+                if (!Map.IsBlockedFor(o, keepX)) p = keepX;
+                else if (!Map.IsBlockedFor(o, keepY)) p = keepY;
+                else if (!Map.IsBlockedFor(o, unit.PreviousPosition)) p = unit.PreviousPosition;
                 else
                 {
                     // A building went up on top of this unit: hop out to the nearest open tile.
                     Map.WorldToTile(p, out int bx, out int by);
-                    if (Pathfinder.NearestWalkable(bx, by, out int ox, out int oy)) p = Map.TileCenter(ox, oy);
+                    if (Pathfinder.NearestWalkable(bx, by, out int ox, out int oy, o)) p = Map.TileCenter(ox, oy);
                 }
             }
 
             Map.WorldToTile(p, out int tx, out int ty);
-            if (Map.IsBlocked(tx, ty)) { unit.Position = p; return; }
+            if (Map.IsBlockedFor(o, tx, ty)) { unit.Position = p; return; }
 
             Fix r = unit.Type.Radius;
             Fix size = MapGrid.TileSize;
@@ -221,18 +228,18 @@ namespace Wasteland.Sim
             Fix x = p.X, y = p.Y;
 
             // Keep the unit's body out of the blocked tiles beside it.
-            bool west = Map.IsBlocked(tx - 1, ty), east = Map.IsBlocked(tx + 1, ty);
-            bool south = Map.IsBlocked(tx, ty - 1), north = Map.IsBlocked(tx, ty + 1);
+            bool west = Map.IsBlockedFor(o, tx - 1, ty), east = Map.IsBlockedFor(o, tx + 1, ty);
+            bool south = Map.IsBlockedFor(o, tx, ty - 1), north = Map.IsBlockedFor(o, tx, ty + 1);
             if (west && x < minX + r) x = minX + r;
             if (east && x > maxX - r) x = maxX - r;
             if (south && y < minY + r) y = minY + r;
             if (north && y > maxY - r) y = maxY - r;
 
             // And off the corners of blocked tiles diagonally next to it.
-            if (!west && !south && Map.IsBlocked(tx - 1, ty - 1)) PushFromCorner(ref x, ref y, minX, minY, r);
-            if (!east && !south && Map.IsBlocked(tx + 1, ty - 1)) PushFromCorner(ref x, ref y, maxX, minY, r);
-            if (!west && !north && Map.IsBlocked(tx - 1, ty + 1)) PushFromCorner(ref x, ref y, minX, maxY, r);
-            if (!east && !north && Map.IsBlocked(tx + 1, ty + 1)) PushFromCorner(ref x, ref y, maxX, maxY, r);
+            if (!west && !south && Map.IsBlockedFor(o, tx - 1, ty - 1)) PushFromCorner(ref x, ref y, minX, minY, r);
+            if (!east && !south && Map.IsBlockedFor(o, tx + 1, ty - 1)) PushFromCorner(ref x, ref y, maxX, minY, r);
+            if (!west && !north && Map.IsBlockedFor(o, tx - 1, ty + 1)) PushFromCorner(ref x, ref y, minX, maxY, r);
+            if (!east && !north && Map.IsBlockedFor(o, tx + 1, ty + 1)) PushFromCorner(ref x, ref y, maxX, maxY, r);
 
             unit.Position = new FixVec2(x, y);
         }

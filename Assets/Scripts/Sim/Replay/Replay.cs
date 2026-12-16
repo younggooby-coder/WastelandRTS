@@ -13,7 +13,7 @@ namespace Wasteland.Sim
     /// </summary>
     public sealed class Replay
     {
-        public const string Header = "WASTELAND-REPLAY 4";
+        public const string Header = "WASTELAND-REPLAY 5";
 
         public MatchSetup Setup;
         public ulong DataHash;   // fingerprint of the GameData.txt it was recorded with
@@ -111,6 +111,7 @@ namespace Wasteland.Sim
             sb.AppendLine("map " + Setup.MapWidth.ToString(inv) + " " + Setup.MapHeight.ToString(inv));
             sb.AppendLine("data " + DataHash.ToString("X16", inv));
             sb.AppendLine("scenario " + ((int)Setup.Scenario).ToString(inv));
+            sb.AppendLine("maptype " + ((int)Setup.MapType).ToString(inv));
             sb.AppendLine("ticks " + EndTick.ToString(inv));
             foreach (var kv in Checkpoints) sb.AppendLine("hash " + kv.Key.ToString(inv) + " " + kv.Value.ToString("X16", inv));
             foreach (var c in Commands) sb.AppendLine("cmd " + c.Serialize());
@@ -145,6 +146,7 @@ namespace Wasteland.Sim
                         break;
                     case "data": replay.DataHash = ulong.Parse(parts[0], NumberStyles.HexNumber, inv); break;
                     case "scenario": replay.Setup.Scenario = (Scenario)int.Parse(parts[0], inv); break;
+                    case "maptype": replay.Setup.MapType = MapTypes.Parse(int.Parse(parts[0], inv)); break;
                     case "ticks": replay.EndTick = int.Parse(parts[0], inv); break;
                     case "hash":
                         replay.Checkpoints[int.Parse(parts[0], inv)] = ulong.Parse(parts[1], NumberStyles.HexNumber, inv);

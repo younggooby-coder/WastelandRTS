@@ -12,13 +12,17 @@ namespace Wasteland.Sim
         AttackMove = 3,
         Gather = 4,         // workers -> resource node (TargetId)
         PlaceBuilding = 5,  // building type (Param) at tile (TileX, TileY); workers build it. TileX2 = 1: also lay the shortest pipe to your network
-        BuildPipe = 6,      // L-shaped pipe from (TileX, TileY) to (TileX2, TileY2); Param 1 = vertical leg first
+        BuildPipe = 6,      // L-shaped line from (TileX, TileY) to (TileX2, TileY2); Param bit 0 = vertical leg first, bits 1-2 = pipe/road/wall
         Construct = 7,      // workers help build a site or pipe job (TargetId)
         Train = 8,          // building (TargetId) trains unit type (Param)
-        CancelTrain = 9,    // building (TargetId) drops the last queued unit, refunded
+        CancelTrain = 9,    // building (TargetId) drops queued unit Param-1 (0: the last one), refunded
         SetRally = 10,      // buildings (UnitIds) send new units to Target (or gather from node TargetId)
         ReturnCargo = 11,   // workers unload at depository (TargetId), then gather from the wreck nearest it
-        Attack = 12         // units attack one target: a unit or building id, or a pipe tile as -(tile index + 1)
+        Attack = 12,        // units attack one target: a unit or building id, or a pipe tile as -(tile index + 1); Param 1 = force (own targets too)
+        HoldPosition = 13,  // units stop and stay put: they shoot what comes into weapon range but never chase
+        Repair = 14,        // workers repair one of your finished buildings (TargetId), paying scrap as they go
+        CancelBuild = 15,   // cancel your unfinished building (TargetId): the network's share is refunded, dumped scrap drops on the ground
+        Cheat = 16          // debug switches for the issuing player: Param bit 0 = instant build, bit 1 = everything free (offline only)
     }
 
     /// <summary>
@@ -40,7 +44,9 @@ namespace Wasteland.Sim
         public int TileX, TileY, TileX2, TileY2;
 
         /// <summary>Commands addressed to a building rather than to units (allowed with no units selected).</summary>
-        public bool IsBuildingCommand => Type == CommandType.Train || Type == CommandType.CancelTrain || Type == CommandType.SetRally;
+        /// <summary>Commands that name no units (they act on a building or the player): they mustn't be dropped as empty.</summary>
+        public bool IsBuildingCommand => Type == CommandType.Train || Type == CommandType.CancelTrain || Type == CommandType.SetRally ||
+                                         Type == CommandType.CancelBuild || Type == CommandType.Cheat;
 
         public static SimCommand Move(int player, IEnumerable<int> unitIds, FixVec2 target, bool queued = false) =>
             new SimCommand { Player = player, Type = CommandType.Move, Target = target, Queued = queued, UnitIds = ToSortedArray(unitIds) };
@@ -51,17 +57,29 @@ namespace Wasteland.Sim
         public static SimCommand Stop(int player, IEnumerable<int> unitIds) =>
             new SimCommand { Player = player, Type = CommandType.Stop, UnitIds = ToSortedArray(unitIds) };
 
+        public static SimCommand Repair(int player, IEnumerable<int> workerIds, int buildingId, bool queued = false) =>
+            new SimCommand { Player = player, Type = CommandType.Repair, TargetId = buildingId, Queued = queued, UnitIds = ToSortedArray(workerIds) };
+
+        public static SimCommand HoldPosition(int player, IEnumerable<int> unitIds) =>
+            new SimCommand { Player = player, Type = CommandType.HoldPosition, UnitIds = ToSortedArray(unitIds) };
+
         public static SimCommand Gather(int player, IEnumerable<int> workerIds, int nodeId, bool queued = false) =>
             new SimCommand { Player = player, Type = CommandType.Gather, TargetId = nodeId, Queued = queued, UnitIds = ToSortedArray(workerIds) };
 
         public static SimCommand PlaceBuilding(int player, IEnumerable<int> workerIds, int buildingTypeId, int tileX, int tileY, bool queued = false, bool autoPipe = true) =>
             new SimCommand { Player = player, Type = CommandType.PlaceBuilding, Param = buildingTypeId, TileX = tileX, TileY = tileY, TileX2 = autoPipe ? 1 : 0, Queued = queued, UnitIds = ToSortedArray(workerIds) };
 
-        public static SimCommand Attack(int player, IEnumerable<int> unitIds, int targetId, bool queued = false) =>
-            new SimCommand { Player = player, Type = CommandType.Attack, TargetId = targetId, Queued = queued, UnitIds = ToSortedArray(unitIds) };
+        /// <summary>Attack one target. force: also allowed on the player's own units, buildings and pipes (Param 1).</summary>
+        public static SimCommand Attack(int player, IEnumerable<int> unitIds, int targetId, bool queued = false, bool force = false) =>
+            new SimCommand { Player = player, Type = CommandType.Attack, TargetId = targetId, Queued = queued, UnitIds = ToSortedArray(unitIds), Param = force ? 1 : 0 };
 
         public static SimCommand ReturnCargo(int player, IEnumerable<int> workerIds, int depositoryId, bool queued = false) =>
             new SimCommand { Player = player, Type = CommandType.ReturnCargo, TargetId = depositoryId, Queued = queued, UnitIds = ToSortedArray(workerIds) };
+
+        /// <summary>Workers lay a road or wall (or pipe) along the same L-shaped line a pipe takes.</summary>
+        public static SimCommand BuildLine(int player, IEnumerable<int> workerIds, LineKind kind, int x1, int y1, int x2, int y2, bool verticalFirst, bool queued = false) =>
+            new SimCommand { Player = player, Type = CommandType.BuildPipe, TileX = x1, TileY = y1, TileX2 = x2, TileY2 = y2,
+                             Param = (verticalFirst ? 1 : 0) | ((int)kind << 1), Queued = queued, UnitIds = ToSortedArray(workerIds) };
 
         public static SimCommand BuildPipe(int player, IEnumerable<int> workerIds, int x1, int y1, int x2, int y2, bool verticalFirst, bool queued = false) =>
             new SimCommand { Player = player, Type = CommandType.BuildPipe, TileX = x1, TileY = y1, TileX2 = x2, TileY2 = y2, Param = verticalFirst ? 1 : 0, Queued = queued, UnitIds = ToSortedArray(workerIds) };
@@ -72,8 +90,15 @@ namespace Wasteland.Sim
         public static SimCommand Train(int player, int buildingId, int unitTypeId) =>
             new SimCommand { Player = player, Type = CommandType.Train, TargetId = buildingId, Param = unitTypeId };
 
-        public static SimCommand CancelTrain(int player, int buildingId) =>
-            new SimCommand { Player = player, Type = CommandType.CancelTrain, TargetId = buildingId };
+        /// <summary>Drops a queued unit, refunded if it was already paid for: the one at queueIndex, or the last one when -1.</summary>
+        public static SimCommand CancelTrain(int player, int buildingId, int queueIndex = -1) =>
+            new SimCommand { Player = player, Type = CommandType.CancelTrain, TargetId = buildingId, Param = queueIndex + 1 };
+
+        public static SimCommand Cheat(int player, bool instantBuild, bool free) =>
+            new SimCommand { Player = player, Type = CommandType.Cheat, Param = (instantBuild ? 1 : 0) | (free ? 2 : 0) };
+
+        public static SimCommand CancelBuild(int player, int buildingId) =>
+            new SimCommand { Player = player, Type = CommandType.CancelBuild, TargetId = buildingId };
 
         public static SimCommand SetRally(int player, IEnumerable<int> buildingIds, FixVec2 target, int nodeId) =>
             new SimCommand { Player = player, Type = CommandType.SetRally, Target = target, TargetId = nodeId, UnitIds = ToSortedArray(buildingIds) };

@@ -7,19 +7,32 @@ namespace Wasteland
     /// Greybox building. Under construction it shows a scaffold frame that rises with progress. When finished
     /// it shows the building in its owner's colour, with a status light: green when the network has full power,
     /// amber when it's short, red when there's none or the building isn't connected to a depository.
-    /// Windmill blades turn when there's wind (i.e. once it's built).
+    /// Detailed models (HQ, refinery, gate, windmill, factories) live in View/Models and animate from here.
     /// </summary>
     public class BuildingView : MonoBehaviour
     {
         public SimBuilding Building { get; private set; }
 
         SimWorld world;
-        Transform finished, scaffold, blades;
+        Transform finished, scaffold, turret;
         Renderer statusLight;
         GameObject selectionFrame;
         Material green, amber, red;
         float width, depth;
         bool spotted;   // enemy buildings stay drawn once seen (you remember where they were)
+        HqModel hq;
+        RefineryModel refinery;
+        GateModel gate;
+        WindmillModel windmill;
+        FactoryModel factory;
+        ArmoredFactoryModel armored;
+        RepairBayModel repairBay;
+        GatlingTowerModel gatlingTower;
+        MechanicDepotModel mechanicDepot;
+        NitrousPlantModel nitrousPlant;
+        RunGunLabModel runGunLab;
+        bool gateOpen;
+        Vector3? gateTrack;
 
         static readonly Color Steel = new Color(0.38f, 0.37f, 0.35f);
         static readonly Color DarkSteel = new Color(0.22f, 0.21f, 0.2f);
@@ -79,52 +92,80 @@ namespace Wasteland
             float w = width - 0.4f, d = depth - 0.4f;
             Transform f = finished;
             float lightHeight = 3f;
+            Vector3? lampPos = null;
             switch (key)
             {
-                case "depository":
-                    Visuals.Shape(PrimitiveType.Cube, f, "Hall", new Vector3(0f, 1.5f, 0f), new Vector3(w, 3f, d), Steel);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Roof stripe", new Vector3(0f, 3.05f, 0f), new Vector3(w * 0.9f, 0.1f, d * 0.3f), team);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Silo", new Vector3(w * 0.3f, 2.5f, d * 0.25f), new Vector3(1.6f, 2.5f, 1.6f), DarkSteel);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Silo", new Vector3(-w * 0.3f, 2.2f, d * 0.25f), new Vector3(1.4f, 2.2f, 1.4f), DarkSteel);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Bay door", new Vector3(0f, 1f, -d / 2f - 0.01f), new Vector3(w * 0.45f, 2f, 0.1f), DarkSteel);
-                    lightHeight = 5.2f;
+                case "command_hq":
+                    hq = HqModel.Build(f, w, d, team);
+                    lampPos = hq.LampPos;
+                    break;
+                case "gate":
+                    gate = GateModel.Build(f, w, d, team);
+                    lampPos = gate.LampPos;
                     break;
                 case "windmill":
-                    Visuals.Shape(PrimitiveType.Cube, f, "Base", new Vector3(0f, 0.25f, 0f), new Vector3(w, 0.5f, d), Steel);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Mast", new Vector3(0f, 3.5f, 0f), new Vector3(0.35f, 3.5f, 0.35f), DarkSteel);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Tail", new Vector3(0f, 7f, 0.9f), new Vector3(0.08f, 0.6f, 1.2f), team);
-                    blades = new GameObject("Blades").transform;
-                    blades.SetParent(f, false);
-                    blades.localPosition = new Vector3(0f, 7f, -0.35f);
-                    for (int i = 0; i < 3; i++)
-                    {
-                        var arm = new GameObject("Arm").transform;
-                        arm.SetParent(blades, false);
-                        arm.localRotation = Quaternion.Euler(0f, 0f, i * 120f);
-                        Visuals.Shape(PrimitiveType.Cube, arm, "Blade", new Vector3(0f, 1.3f, 0f), new Vector3(0.35f, 2.6f, 0.05f), Steel * 1.2f);
-                    }
-                    lightHeight = 1f;
+                    windmill = WindmillModel.Build(f, w, d, team);
+                    lampPos = windmill.LampPos;
                     break;
                 case "refinery":
-                    Visuals.Shape(PrimitiveType.Cube, f, "Pad", new Vector3(0f, 0.2f, 0f), new Vector3(w, 0.4f, d), Steel);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Tank", new Vector3(-w * 0.2f, 1.6f, 0f), new Vector3(2.2f, 1.4f, 2.2f), team * 0.85f);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Column", new Vector3(w * 0.28f, 3f, -d * 0.2f), new Vector3(0.7f, 3f, 0.7f), DarkSteel);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Flare stack", new Vector3(w * 0.3f, 3.5f, d * 0.3f), new Vector3(0.25f, 3.5f, 0.25f), Steel);
-                    lightHeight = 3.4f;
+                    refinery = RefineryModel.Build(f, w, d, team);
+                    lampPos = refinery.LampPos;
                     break;
-                case "garage":
-                    Visuals.Shape(PrimitiveType.Cube, f, "Shed", new Vector3(0f, 1.75f, 0f), new Vector3(w, 3.5f, d), Steel);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Roof", new Vector3(0f, 3.6f, 0f), new Vector3(w + 0.2f, 0.25f, d + 0.2f), team * 0.8f);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Door", new Vector3(0f, 1.3f, -d / 2f - 0.01f), new Vector3(w * 0.6f, 2.6f, 0.1f), DarkSteel);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Stripe", new Vector3(0f, 2.8f, -d / 2f - 0.02f), new Vector3(w * 0.6f, 0.2f, 0.05f), team);
-                    lightHeight = 4f;
+                case "factory":
+                    factory = FactoryModel.Build(f, w, d, team);
+                    lampPos = factory.LampPos;
+                    break;
+                case "armored_factory":
+                    armored = ArmoredFactoryModel.Build(f, w, d, team);
+                    lampPos = armored.LampPos;
+                    break;
+                case "damage_upgrade":
+                    // A munitions works: squat forge with a smokestack and a stack of shells.
+                    Visuals.Shape(PrimitiveType.Cube, f, "Forge", new Vector3(0f, 1.2f, 0f), new Vector3(w, 2.4f, d), Steel);
+                    Visuals.Shape(PrimitiveType.Cylinder, f, "Smokestack", new Vector3(w * 0.3f, 3.2f, d * 0.25f), new Vector3(0.6f, 2f, 0.6f), DarkSteel);
+                    Visuals.Shape(PrimitiveType.Cube, f, "Stripe", new Vector3(0f, 2.45f, 0f), new Vector3(w * 0.9f, 0.1f, d * 0.25f), team);
+                    for (int i = 0; i < 3; i++)
+                        Visuals.Shape(PrimitiveType.Cylinder, f, "Shell", new Vector3(-w * 0.3f + i * 0.45f, 2.75f, -d * 0.2f), new Vector3(0.3f, 0.3f, 0.3f), new Color(0.75f, 0.55f, 0.25f));
+                    lightHeight = 2.8f;
+                    break;
+                case "range_upgrade":
+                    // An optics lab: a low block with a tall mast and a rangefinder dish.
+                    Visuals.Shape(PrimitiveType.Cube, f, "Lab", new Vector3(0f, 1f, 0f), new Vector3(w, 2f, d), Steel);
+                    Visuals.Shape(PrimitiveType.Cylinder, f, "Mast", new Vector3(0f, 3.5f, 0f), new Vector3(0.25f, 1.6f, 0.25f), DarkSteel);
+                    Visuals.Shape(PrimitiveType.Cylinder, f, "Dish", new Vector3(0f, 5.2f, -0.2f), new Vector3(1.6f, 0.08f, 1.6f), team)
+                        .transform.localRotation = Quaternion.Euler(60f, 0f, 0f);
+                    Visuals.Shape(PrimitiveType.Cube, f, "Stripe", new Vector3(0f, 2.05f, 0f), new Vector3(w * 0.9f, 0.1f, d * 0.25f), team * 0.8f);
+                    lightHeight = 2.4f;
+                    break;
+                case "gatling_tower":
+                    // Fortified scrap-metal tower; the turret pivot stays at 3.1 m (EffectsView's shot height).
+                    gatlingTower = GatlingTowerModel.Build(f, w, d, team);
+                    turret = gatlingTower.Turret;
+                    lampPos = gatlingTower.LampPos;
+                    break;
+                case "nitrous_plant":
+                    nitrousPlant = NitrousPlantModel.Build(f, w, d, team);
+                    lampPos = nitrousPlant.LampPos;
+                    break;
+                case "runngun_lab":
+                    runGunLab = RunGunLabModel.Build(f, w, d, team);
+                    lampPos = runGunLab.LampPos;
+                    break;
+                case "mechanic_depot":
+                    mechanicDepot = MechanicDepotModel.Build(f, w, d, team);
+                    lampPos = mechanicDepot.LampPos;
+                    break;
+                case "repair_bay":
+                    // The beacon's emitter stays at BeamOrigin (w*0.35, 3.3, d*0.35), where EffectsView starts the beam.
+                    repairBay = RepairBayModel.Build(f, w, d, team);
+                    lampPos = repairBay.LampPos;
                     break;
                 default:
                     Visuals.Shape(PrimitiveType.Cube, f, "Block", new Vector3(0f, 1.5f, 0f), new Vector3(w, 3f, d), team * 0.7f);
                     lightHeight = 3.3f;
                     break;
             }
-            var lamp = Visuals.Shape(PrimitiveType.Sphere, f, "Status light", new Vector3(w / 2f - 0.4f, lightHeight, -d / 2f + 0.4f), Vector3.one * 0.45f, Color.white);
+            var lamp = Visuals.Shape(PrimitiveType.Sphere, f, "Status light", lampPos ?? new Vector3(w / 2f - 0.4f, lightHeight, -d / 2f + 0.4f), Vector3.one * 0.45f, Color.white);
             statusLight = lamp.GetComponent<Renderer>();
         }
 
@@ -139,7 +180,8 @@ namespace Wasteland
             {
                 if (!Building.IsComplete) return Status.Building;
                 var net = world.NetworkOf(Building);
-                bool needsDepository = Building.Type.Trains.Count > 0 || Building.Type.Produces != null;
+                bool needsDepository = Building.Type.Trains.Count > 0 || Building.Type.Produces != null ||
+                                       Building.Type.UpgradeDamage > Fix.Zero || Building.Type.UpgradeRange > Fix.Zero;
                 if (needsDepository && (net == null || net.Depositories.Count == 0)) return Status.NoDepository;
                 if (Building.Type.PowerDemand <= 0 && Building.Type.DropOff.Count == 0) return Status.Powered;
                 Fix ratio = net != null ? net.PowerRatio : Fix.Zero;
@@ -180,7 +222,62 @@ namespace Wasteland
             var status = CurrentStatus;
             statusLight.sharedMaterial = status == Status.Powered ? green : status == Status.LowPower ? amber : red;
 
-            if (blades != null) blades.Rotate(0f, 0f, 120f * Time.deltaTime, Space.Self);
+            if (hq != null) hq.Tick(Time.deltaTime);
+            if (windmill != null) windmill.Tick(Time.deltaTime);
+            if (factory != null) factory.Tick(Time.deltaTime, Building.Queue.Count > 0 && Building.HeadPaid);
+            if (gatlingTower != null) gatlingTower.Tick(Time.deltaTime, Building.TargetId != 0);
+            if (mechanicDepot != null) mechanicDepot.Tick(Time.deltaTime);
+            if (nitrousPlant != null) nitrousPlant.Tick(Time.deltaTime);
+            if (runGunLab != null) runGunLab.Tick(Time.deltaTime);
+            if (repairBay != null) repairBay.Tick(Time.deltaTime, Building.TargetId != 0);
+            if (armored != null) armored.Tick(Time.deltaTime, Building.Queue.Count > 0 && Building.HeadPaid);
+            if (refinery != null)
+                refinery.Tick(Time.deltaTime, status == Status.Powered ? 1f : status == Status.LowPower ? 0.5f : 0.15f);
+            if (gate != null)
+            {
+                if ((Time.frameCount + Building.Id) % 5 == 0) gateOpen = FriendlyUnitAtGate(out gateTrack);
+                gate.Tick(Time.deltaTime, gateOpen, gateTrack);
+            }
+            if (turret != null && Building.TargetId != 0)
+            {
+                Vector3 target;
+                if (world.TryGetUnit(Building.TargetId, out var u)) target = Visuals.ToWorld(u.Position);
+                else if (world.TryGetBuilding(Building.TargetId, out var tb)) target = Visuals.ToWorld(tb.Center);
+                else return;
+                Vector3 dir = target - turret.position;
+                dir.y = 0f;
+                if (dir.sqrMagnitude > 0.01f)
+                    turret.rotation = Quaternion.RotateTowards(turret.rotation, Quaternion.LookRotation(dir), 360f * Time.deltaTime);
+            }
         }
+
+        /// <summary>
+        /// Gates open for the owner's ground units on or within 1.5 tiles of the footprint (read-only, no allocations).
+        /// nearest: the closest such unit within 4 tiles of the centre, for the scanner head to follow (null if none).
+        /// </summary>
+        bool FriendlyUnitAtGate(out Vector3? nearest)
+        {
+            nearest = null;
+            float tile = MapGrid.TileSize.ToFloat(), pad = 1.5f * tile;
+            float minX = Building.X * tile - pad, maxX = (Building.X + Building.Width) * tile + pad;
+            float minZ = Building.Y * tile - pad, maxZ = (Building.Y + Building.Height) * tile + pad;
+            float cx = (Building.X + Building.Width / 2f) * tile, cz = (Building.Y + Building.Height / 2f) * tile;
+            float best = 16f * tile * tile;
+            bool open = false;
+            var units = world.Units;
+            for (int i = 0; i < units.Count; i++)
+            {
+                var u = units[i];
+                if (u.Owner != Building.Owner || u.Type.Flying || !u.IsAlive) continue;
+                float x = u.Position.X.ToFloat(), z = u.Position.Y.ToFloat();
+                if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) open = true;
+                float d2 = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+                if (d2 < best) { best = d2; nearest = new Vector3(x, 0f, z); }
+            }
+            return open;
+        }
+
+        /// <summary>Where a repair beam starts (the beacon), in world space.</summary>
+        public Vector3 BeamOrigin => transform.position + new Vector3((width - 0.4f) * 0.35f, 3.3f, (depth - 0.4f) * 0.35f);
     }
 }

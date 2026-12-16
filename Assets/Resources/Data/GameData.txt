@@ -37,19 +37,21 @@ cover_reduction  = 0.25
 salvage_fraction = 0.5
 idle_leash       = 12      # idle units chase attackers this far, then walk back
 pipe_hp          = 60      # each tile of pipe
+repair_cost      = 0.5     # a full repair (empty to full) costs this share of the building's scrap cost.
+                           # Workers repair as fast as they'd build it.
 
 
 # ----------------------------------------------------------------------------
 #  Resources
 #  Add a [resource ...] section to add a resource; the HUD shows it automatically.
 #  (A future faction could add e.g. [resource captives] here.)
-#  Resources are stored in depositories, and only buildings piped into the same
+#  Resources are stored in Command HQs, and only buildings piped into the same
 #  network can spend them.
 # ----------------------------------------------------------------------------
 
 [resource scrap]
 name     = Scrap
-start    = 250             # in the starting depository
+start    = 300             # in the starting Command HQ
 color    = 0.82 0.66 0.42  # HUD colour (red green blue, 0-1)
 
 [resource gas]
@@ -60,20 +62,34 @@ color    = 0.45 0.78 0.42
 
 # ----------------------------------------------------------------------------
 #  Resource sources: things on the map that yield resources.
-#  harvest = workers:   workers fill up (carry, gather_time) and haul it to a depository.
+#  harvest = workers:   workers fill up (carry, gather_time) and haul it to a Command HQ.
 #  harvest = building:  a building (extractor = ...) must be built on top; it pipes the
 #                       resource into its network. amount = 0 means it never runs out.
+#  harvest = none:      a strategic site that yields nothing itself; buildings that name it in
+#                       built_on (e.g. the upgrade buildings on an iron site) are placed on it.
 # ----------------------------------------------------------------------------
 
 [source wreck]
-name         = Wrecked vehicle
+name         = Scrap pile
 resource     = scrap
 harvest      = workers
 blocks       = yes         # units drive around it (until it's emptied and disappears)
-amount       = 100         # scattered wrecks out on the map
-start_amount = 300         # the wrecks in the two fields beside every base
-carry        = 10
-gather_time  = 4
+amount       = 200         # fallback if 'amounts' is missing
+amounts      = 60 100 150 220 300 400            # scattered wrecks: each holds one of these (mirrored pairs match)
+start_amount = 600         # the wrecks in the two fields beside every base (add start_amounts = ... to vary them)
+carry        = 20          # a full load
+gather_time  = 8           # seconds to fill up (same rate as before, half the trips)
+
+[source ruin]
+name         = Ruined building
+resource     = scrap
+harvest      = workers
+blocks       = yes         # a ruin blocks movement and sight until it's been picked clean; then the ground is free to build on
+base_amount  = 500         # every ruin holds this much...
+amount       = 60          # ...plus this per tile (a 3 x 3 ruin holds 1040, an 8 x 8 one 4340)
+per_tile     = yes
+carry        = 20
+gather_time  = 8
 
 [source salvage]
 name         = Salvage
@@ -81,8 +97,8 @@ resource     = scrap
 harvest      = workers
 blocks       = no          # a heap of scrap where something was destroyed; units drive over it
 amount       = 0           # set by what was destroyed (salvage_fraction of its scrap cost)
-carry        = 10
-gather_time  = 3
+carry        = 20
+gather_time  = 6
 
 [source gas_deposit]
 name         = Gas deposit
@@ -90,6 +106,18 @@ resource     = gas
 harvest      = building
 extractor    = refinery
 amount       = 0           # strategic point: never runs out
+size         = 3 x 3
+
+[source iron_site]
+name         = Iron site
+harvest      = none        # nothing to gather: it hosts the upgrade buildings below
+amount       = 0
+size         = 3 x 3
+
+[source radioactive_site]
+name         = Radioactive site
+harvest      = none        # strategic: buildings will be built on it (none yet)
+amount       = 0
 size         = 3 x 3
 
 
@@ -100,8 +128,20 @@ size         = 3 x 3
 # ----------------------------------------------------------------------------
 
 [pipes]
-cost_per_tile       = 2 scrap
+cost_per_tile       = free     # e.g. 2 scrap
 build_time_per_tile = 0.75
+
+[roads]
+cost_per_tile       = free
+build_time_per_tile = 0.75
+speed               = 1.3      # ground units move this much faster on a finished road
+hp                  = 80       # roads are neutral once laid; attack one with F to tear it up
+
+[walls]
+cost_per_tile       = 4 scrap  # taken from the building scavenger's own load as each tile starts (it fetches scrap if it has none)
+build_time_per_tile = 2.5
+hp                  = 300      # walls are neutral once built; attack one with F
+armor               = 3
 
 
 # ----------------------------------------------------------------------------
@@ -112,10 +152,14 @@ build_time_per_tile = 0.75
 scavengers         = 5
 scout_bikes        = 1     # a little escort so attack-move has something to test
 gun_trucks         = 2
-windmills          = 1     # pre-built beside the depository, piped in
-refineries         = 1     # pre-built on the base's gas deposits (1 or 2), piped in
+windmills          = 2     # pre-built beside the Command HQ, piped in
+refineries         = 2     # pre-built on the base's gas deposits (1 or 2), piped in
 field_wrecks       = 5     # wrecks per scrap field (two fields beside every base)
 expansion_deposits = 4     # gas deposits out by the ruins for expansions (placed in fair pairs)
+base_iron_sites    = 1     # iron site inside each base (0 or 1)
+expansion_iron_sites = 2   # iron sites out by the ruins (placed in fair pairs)
+base_radioactive_sites = 1       # radioactive site inside each base (0 or 1)
+expansion_radioactive_sites = 2  # radioactive sites out by the ruins (fair pairs)
 
 
 # ----------------------------------------------------------------------------
@@ -123,7 +167,14 @@ expansion_deposits = 4     # gas deposits out by the ruins for expansions (place
 #  cost / train_time: what the building that trains it charges its network.
 #  Workers (worker = yes) harvest the sources listed in 'harvests', and construct
 #  buildings and pipes.
-#  hp, armor, armor_class (light / vehicle / heavy / building), vision (world units).
+#  hp, armor, armor_class (light / vehicle / heavy / air / building), vision (world units).
+#  flying = yes: flies straight over ruins and buildings, sees and shoots over them, never in cover.
+#  projectile = shell: its shots are drawn as a shell in flight instead of a tracer (looks only);
+#  projectile = flame: drawn as a jet of fire.
+#  projectile = bullets: drawn as a stream of tracer rounds flying to the target (faster guns, longer streams).
+#  weapon_type: the damage type it deals (kinetic = bullets, the default; explosive = shells; later e.g. fire).
+#  resist: fraction of a damage type the unit (or building) shrugs off, e.g. resist = kinetic 0.33.
+#  Resistance is taken off before armor. A new damage type (a flamethrower's fire) ignores resistances it isn't listed in.
 #  weapon: damage per shot, range, cooldown (seconds between shots), bonus_vs (multipliers by
 #  armor class; anything not listed is 1). No weapon_damage line = unarmed.
 # ----------------------------------------------------------------------------
@@ -136,7 +187,7 @@ acquire_range  = 0             # never engages
 cost           = 50 scrap
 train_time     = 12
 worker         = yes
-harvests       = wreck, salvage
+harvests       = wreck, salvage, ruin
 build_rate     = 1             # construction seconds added per second of work
 hp             = 40
 armor          = 0
@@ -150,14 +201,33 @@ radius         = 0.5
 acquire_range  = 12
 cost           = 30 scrap, 15 gas
 train_time     = 15
-hp             = 55
-armor          = 0
+hp             = 90            # was 55: died too fast
+armor          = 1
 armor_class    = light
 vision         = 26            # scouts see far
 weapon_damage  = 5
 weapon_range   = 9
 weapon_cooldown = 0.5
-bonus_vs       = light 1.5, vehicle 0.6, building 0.4
+projectile     = bullets               # looks: a stream of tracer rounds
+bonus_vs       = light 1.5, vehicle 0.6, heavy 0.4, building 0.4
+
+[unit flame_bike]
+name           = Flame bike
+speed          = 8
+radius         = 0.6
+acquire_range  = 10
+cost           = 60 scrap, 25 gas
+train_time     = 20
+hp             = 160
+armor          = 2
+armor_class    = light
+vision         = 18
+weapon_type    = fire
+projectile     = flame             # looks: a jet of fire
+weapon_damage  = 6
+weapon_range   = 4.5               # short: it has to get in close
+weapon_cooldown = 0.25
+bonus_vs       = light 1.5, vehicle 1, heavy 0.5, building 1, air 0.2
 
 [unit gun_truck]
 name           = Gun truck
@@ -166,15 +236,89 @@ radius         = 0.9
 acquire_range  = 10
 cost           = 50 scrap, 25 gas
 train_time     = 20
-hp             = 140
+hp             = 200           # was 140: a bit tankier
 armor          = 2
 armor_class    = vehicle
 vision         = 20
+weapon_type    = kinetic
 weapon_damage  = 12
 weapon_range   = 11
 weapon_cooldown = 1
+projectile     = bullets               # looks: a stream of tracer rounds
+turret         = yes                   # only the turret turns to shoot; the hull keeps its heading
 bonus_vs       = vehicle 1.25, building 0.75
 
+[unit tank]
+name           = Tank
+speed          = 4.5
+radius         = 0.95
+acquire_range  = 13
+cost           = 90 scrap, 40 gas      # cheap enough to rush: factory -> armored factory -> tanks
+train_time     = 25
+hp             = 600
+armor          = 3
+armor_class    = heavy
+resist         = kinetic 0.33          # bullets do a third less
+vision         = 20
+weapon_type    = explosive
+projectile     = shell                 # looks: a visible shell in flight
+weapon_damage  = 30
+weapon_range   = 13
+weapon_cooldown = 2
+turret         = yes                   # only the turret turns to shoot; the hull keeps its heading
+bonus_vs       = light 0.5, vehicle 1.33, heavy 1.25, building 1.25, air 0.5
+
+[unit helicopter]
+name           = Helicopter
+flying         = yes
+speed          = 11
+radius         = 0.8
+acquire_range  = 14
+cost           = 120 scrap, 60 gas
+train_time     = 25
+hp             = 160
+armor          = 1
+armor_class    = air
+vision         = 28
+weapon_damage  = 9
+weapon_range   = 10
+weapon_cooldown = 0.6
+projectile     = bullets               # looks: a stream of tracer rounds
+bonus_vs       = light 1.25, vehicle 1.25, heavy 1.5, building 0.6
+
+
+[unit mechanic]
+name           = Mechanic
+speed          = 7
+radius         = 0.6
+acquire_range  = 0             # unarmed: never engages
+cost           = 50 scrap, 25 gas
+train_time     = 20
+requires       = mechanic_depot   # the factory can build these once you own a finished Mechanic depot
+heal_rate      = 6             # hp per second to one nearby friendly unit (the most damaged), even while either is moving
+heal_range     = 7
+hp             = 110
+armor          = 1
+armor_class    = vehicle
+vision         = 16
+
+# ----------------------------------------------------------------------------
+#  Upgrades: carried by each unit once it has received them. A finished building that grants one
+#  (grants = ...) puts it on its network; units trained on that network come out with every upgrade
+#  the network has, and units built earlier pick them up at a Command HQ or Repair Bay on it.
+#  A unit keeps its upgrades even if the building is lost.
+#  speed: multiplies movement speed. fire_while_moving: shoots what's in range while driving.
+# ----------------------------------------------------------------------------
+
+[upgrade nitrous]
+name           = Nitrous
+description    = moves 25% faster
+speed          = 1.25
+
+[upgrade run_and_gun]
+name           = Run-and-gun
+description    = shoots what's in range while driving
+fire_while_moving = yes
 
 # ----------------------------------------------------------------------------
 #  Buildings
@@ -184,14 +328,24 @@ bonus_vs       = vehicle 1.25, building 0.75
 #  works when its network has power; with less supply than demand, it works at
 #  supply / demand speed.
 #  drop_off: resources workers can deliver here (stored here for the network).
-#  Unloading is slower when the depository's network is short of power.
+#  Unloading is slower when the Command HQ's network is short of power.
 #  built_on: must be placed exactly on that source. produces: per second, into the network.
+#  requires: a building of that type you must have finished before you can place this one.
+#  upgrade: while finished and powered, every unit you own gets it (scaled by power, and
+#  stacking with more of the same building):  damage 0.15 = +15% weapon damage,
+#  range 2 = +2 world units (1 tile) of weapon range. Upgrades only reach your units while the
+#  building is piped into a network with a Command HQ.
+#  Defensive buildings: weapon_damage, weapon_range (from the centre), weapon_cooldown, weapon_type,
+#  bonus_vs, as for units. They need power and fire slower when short of it.
+#  Repair buildings: heal_rate (hp per second) to the most damaged of your units standing still
+#  within heal_range. Also slower when short of power.
 #  hp, armor and vision as for units (armor_class is always building).
-#  A player whose last depository is destroyed loses the match.
+#  A player whose last Command HQ is destroyed loses the match.
 # ----------------------------------------------------------------------------
 
-[building depository]
-name           = Depository
+[building command_hq]
+name           = Command HQ             # stores resources (workers unload here) and passes its network's upgrades to your units
+category       = economy
 size           = 4 x 4
 cost           = 400 scrap
 build_time     = 60
@@ -206,12 +360,42 @@ unpowered_unload_time = 1.5   # ... with no power (partial power falls in betwee
 trains         = scavenger
 hotkey         = D
 
+[building scrap_depot]
+name           = Scrap Depot            # a cheap drop-off for scrap only, to put beside a far scrap field
+category       = economy
+size           = 2 x 2
+cost           = 100 scrap
+build_time     = 20
+power_supply   = 0
+power_demand   = 0
+drop_off       = scrap
+hp             = 500
+armor          = 2
+vision         = 14
+unload_time          = 1
+unpowered_unload_time = 1
+hotkey         = C
+
+[building gate]
+name           = Gate                   # put it in a wall: your units drive through, nobody else's can. No pipe needed.
+category       = defense
+size           = 3 x 3
+cost           = 20 scrap               # paid from the building scavenger's load (one full load), like walls
+build_time     = 8
+power_supply   = 0
+power_demand   = 0
+gate           = yes
+hp             = 400
+armor          = 4
+vision         = 8
+
 [building windmill]
 name           = Windmill
+category       = economy
 size           = 2 x 2
 cost           = 75 scrap
 build_time     = 15
-power_supply   = 10            # enough for a depository (2), a refinery (3) and a garage (4)
+power_supply   = 15            # the starting two (30) run the base (8) plus 2 factories and 2 armored factories (20)
 power_demand   = 0
 hp             = 300
 armor          = 1
@@ -220,6 +404,7 @@ hotkey         = W
 
 [building refinery]
 name           = Gas refinery
+category       = economy
 size           = 3 x 3
 cost           = 125 scrap
 build_time     = 25
@@ -232,15 +417,135 @@ armor          = 3
 vision         = 16
 hotkey         = R
 
-[building garage]
-name           = Garage
+[building factory]
+name           = Factory
+category       = military
 size           = 4 x 3
 cost           = 150 scrap
 build_time     = 30
 power_supply   = 0
 power_demand   = 4
-trains         = scout_bike, gun_truck
+trains         = scout_bike, flame_bike, gun_truck, mechanic
 hp             = 800
 armor          = 3
 vision         = 16
 hotkey         = G
+
+[building armored_factory]
+name           = Armored factory
+category       = military
+size           = 5 x 4
+cost           = 200 scrap
+build_time     = 40
+power_supply   = 0
+power_demand   = 6
+requires       = factory
+trains         = tank, helicopter
+hp             = 1400
+armor          = 4
+vision         = 16
+
+[building damage_upgrade]
+name           = Damage upgrade
+category       = military
+size           = 3 x 3
+cost           = 50 scrap              # cheap: the point is holding the iron site
+build_time     = 30
+power_supply   = 0
+power_demand   = 3
+built_on       = iron_site
+upgrade        = damage 0.15
+hp             = 700
+armor          = 3
+vision         = 14
+
+[building range_upgrade]
+name           = Range upgrade
+category       = military
+size           = 3 x 3
+cost           = 50 scrap              # cheap: the point is holding the iron site
+build_time     = 30
+power_supply   = 0
+power_demand   = 3
+built_on       = iron_site
+upgrade        = range 4               # +2 tiles
+hp             = 700
+armor          = 3
+vision         = 14
+
+[building gatling_tower]
+name           = Gatling tower
+category       = defense
+size           = 2 x 2
+cost           = 100 scrap
+build_time     = 25
+power_supply   = 0
+power_demand   = 2
+hp             = 500
+armor          = 3
+vision         = 24
+weapon_type    = kinetic
+weapon_damage  = 4
+weapon_range   = 14
+weapon_cooldown = 0.25         # 16 damage a second before armor
+bonus_vs       = light 1.25, heavy 0.75, building 0.25
+hotkey         = T
+
+[building mechanic_depot]
+name           = Mechanic depot          # on an iron site: lets the Factory build Mechanics
+category       = military
+size           = 3 x 3
+cost           = 75 scrap
+build_time     = 25
+power_supply   = 0
+power_demand   = 2
+built_on       = iron_site
+hp             = 700
+armor          = 3
+vision         = 14
+hotkey         = M
+
+[building nitrous_plant]
+name           = Nitrous plant           # on a radioactive site: its network's units get Nitrous (faster)
+category       = military
+size           = 3 x 3
+cost           = 100 scrap, 50 gas
+build_time     = 30
+power_supply   = 0
+power_demand   = 3
+built_on       = radioactive_site
+grants         = nitrous
+hp             = 700
+armor          = 3
+vision         = 14
+hotkey         = N
+
+[building runngun_lab]
+name           = Run-and-gun lab         # on a radioactive site: its network's units can shoot while moving
+category       = military
+size           = 3 x 3
+cost           = 125 scrap, 75 gas
+build_time     = 35
+power_supply   = 0
+power_demand   = 3
+built_on       = radioactive_site
+grants         = run_and_gun
+hp             = 700
+armor          = 3
+vision         = 14
+hotkey         = U
+
+[building repair_bay]
+name           = Repair bay
+category       = military
+size           = 3 x 3
+cost           = 100 scrap
+build_time     = 30
+power_supply   = 0
+power_demand   = 3
+heal_rate      = 10            # hp per second to one unit at a time
+heal_range     = 14
+hp             = 800           # was 600 / armor 2: as sturdy as a factory now
+armor          = 3
+vision         = 16
+hotkey         = B

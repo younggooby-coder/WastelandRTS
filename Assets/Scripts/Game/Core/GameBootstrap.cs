@@ -15,15 +15,77 @@ namespace Wasteland
         [Tooltip("Sandbox map size in tiles. 0 = use [map] sandbox_size from the data file.")]
         public int mapTiles = 0;
 
+        [Tooltip("Which kind of map to generate.")]
+        public MapType mapType = MapType.Ruins;
+
+        /// <summary>Set by the main menu's practice screen just before it loads this scene; used once.</summary>
+        public static bool PracticeChosen;
+        public static MapType PracticeMapType;
+        public static int PracticeMapSize, PracticeSeed;
+
         SimDriver driver;
         RtsCamera rtsCamera;
         GameData data;
+        LockstepSession pendingNet;   // online match from the lobby, still connecting
+        float waitStarted;
+        string netFailure;
+
+        static GameBootstrap instance;
+
+        /// <summary>
+        /// Leaves the match: online, back to the general lobby (the room is closed); otherwise to the main menu.
+        /// </summary>
+        public static void BackToMenu()
+        {
+            if (instance != null)
+            {
+                instance.pendingNet?.Dispose();
+                instance.pendingNet = null;
+                if (instance.driver != null) instance.driver.LeaveNetMatch();
+            }
+            var online = OnlineService.Instance;
+            if (online != null && online.State != OnlineService.Phase.Offline) online.ReturnFromMatch();
+            else UnityEngine.SceneManagement.SceneManager.LoadScene("MainMenu");
+        }
+
+        void Update()
+        {
+            if (pendingNet == null) return;
+            pendingNet.Poll();
+            if (pendingNet.State == LockstepSession.Phase.Ready)
+            {
+                driver.StartNetMatch(pendingNet, data);
+                pendingNet = null;
+            }
+            else if (pendingNet.State == LockstepSession.Phase.Ended)
+            {
+                netFailure = pendingNet.Status;
+                pendingNet = null;
+            }
+        }
+
+        void OnGUI()
+        {
+            if (pendingNet == null && netFailure == null) return;
+            var r = new Rect((Screen.width - 520f) / 2f, Screen.height * 0.35f, 520f, 150f);
+            GUI.color = new Color(0f, 0f, 0f, 0.85f);
+            GUI.DrawTexture(r, Texture2D.whiteTexture);
+            GUI.color = Color.white;
+            var style = new GUIStyle(GUI.skin.label) { fontSize = 18, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, wordWrap = true };
+            style.normal.textColor = netFailure != null ? new Color(1f, 0.5f, 0.4f) : new Color(1f, 0.85f, 0.5f);
+            string text = netFailure != null ? "Couldn't connect: " + netFailure
+                        : "Connecting to your opponent... " + Mathf.FloorToInt(Time.unscaledTime - waitStarted) + " s\n" + pendingNet.Status;
+            GUI.Label(new Rect(r.x + 10f, r.y + 10f, r.width - 20f, 90f), text, style);
+            if (GUI.Button(new Rect(r.x + 160f, r.y + 104f, 200f, 34f), "Back to lobby")) { netFailure = null; BackToMenu(); }
+        }
 
         public GameData Data => data;
 
         void Awake()
         {
+            instance = this;
             Application.targetFrameRate = 120;
+            Application.runInBackground = true; // a network match must keep ticking when this window isn't focused
 
             data = GameDataLoader.Load();
             if (data == null)
@@ -32,6 +94,14 @@ namespace Wasteland
                 gameObject.AddComponent<DataErrorScreen>();
                 enabled = false;
                 return;
+            }
+
+            if (PracticeChosen)
+            {
+                PracticeChosen = false;
+                mapType = PracticeMapType;
+                if (PracticeMapSize > 0) mapTiles = PracticeMapSize;
+                if (PracticeSeed > 0) seed = PracticeSeed;
             }
 
             driver = gameObject.AddComponent<SimDriver>();
@@ -53,6 +123,12 @@ namespace Wasteland
             hud.bootstrap = this;
 
             gameObject.AddComponent<FogView>().driver = driver;
+
+            var minimap = gameObject.AddComponent<MinimapHUD>();
+            minimap.driver = driver;
+            minimap.selection = selection;
+            minimap.rtsCamera = rtsCamera;
+            minimap.cam = cam;
             gameObject.AddComponent<EffectsView>().driver = driver;
 
             var economyHud = gameObject.AddComponent<EconomyHUD>();
@@ -61,15 +137,29 @@ namespace Wasteland
             economyHud.worldView = worldView;
             economyHud.cam = cam;
 
+            gameObject.AddComponent<InGameMenu>().driver = driver;
+            gameObject.AddComponent<ChatHUD>().driver = driver; // Enter to chat (bottom left)
+
             driver.WorldChanged += OnWorldChanged;
             StartNewMatch(seed);
+
+            // Launched from the online lobby: show a still placeholder world until the opponent connects.
+            pendingNet = OnlineService.PendingSession;
+            OnlineService.PendingSession = null;
+            if (pendingNet != null)
+            {
+                driver.AiOpponent = false;
+                driver.UpdateOpponent();
+                driver.Paused = true;
+                waitStarted = Time.unscaledTime;
+            }
         }
 
         public void StartNewMatch(int matchSeed, Scenario scenario = Scenario.Sandbox)
         {
             if (matchSeed == 0) matchSeed = Random.Range(1, 1000000);
             int size = mapTiles > 0 ? Mathf.Clamp(mapTiles, 64, 256) : data.Map.SandboxSize;
-            var setup = scenario == Scenario.CityCrossing ? MatchSetup.CityCrossing(matchSeed) : MatchSetup.Sandbox(matchSeed, size);
+            var setup = scenario == Scenario.CityCrossing ? MatchSetup.CityCrossing(matchSeed) : MatchSetup.Sandbox(matchSeed, size, mapType);
             driver.LocalPlayer = 0;
             driver.StartMatch(setup, data);
         }
@@ -92,6 +182,7 @@ namespace Wasteland
             rtsCamera.boundsMin = Vector2.zero;
             rtsCamera.boundsMax = new Vector2(map.WorldWidth.ToFloat(), map.WorldHeight.ToFloat());
             rtsCamera.home = Visuals.ToWorld(map.StartPositions[Mathf.Clamp(driver.LocalPlayer, 0, map.StartPositions.Count - 1)]);
+            rtsCamera.yaw = 0f; // every match starts squared up: north at the top of the screen
             rtsCamera.LookAt(rtsCamera.home);
         }
 

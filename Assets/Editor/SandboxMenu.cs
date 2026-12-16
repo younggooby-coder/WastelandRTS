@@ -112,6 +112,29 @@ namespace Wasteland.EditorTools
                 (report.Passed ? "PASSED. " : "FAILED. ") + "The full timeline is in Logs/EconomyReport.txt (and .csv for a spreadsheet).\n\n" + report.Summary, "OK");
         }
 
+        /// <summary>
+        /// Multiplayer self-test: a host and a client in this editor talk over real localhost TCP, both issue random
+        /// orders, and every checkpoint hash must match. Then it corrupts the client on purpose and checks the
+        /// desync is caught. Results go to the Console and Logs/MultiplayerTest.txt.
+        /// </summary>
+        [MenuItem("RTS/Run Multiplayer Loopback Test", priority = 44)]
+        public static void RunMultiplayerTest()
+        {
+            var data = LoadData();
+            if (data == null) return;
+            EditorUtility.DisplayProgressBar("Multiplayer loopback test", "Two players over localhost...", 0.3f);
+            var normal = NetLoopbackTest.Run(data, 1200, 7, false);
+            EditorUtility.DisplayProgressBar("Multiplayer loopback test", "Checking desync detection...", 0.8f);
+            var corrupt = NetLoopbackTest.Run(data, 400, 11, true);
+            EditorUtility.ClearProgressBar();
+            string text = normal.Summary + "\n" + corrupt.Summary;
+            if (normal.Passed && corrupt.Passed) Debug.Log("[RTS] " + text); else Debug.LogError("[RTS] " + text);
+            string logs = Path.Combine(Path.GetDirectoryName(Application.dataPath), "Logs");
+            Directory.CreateDirectory(logs);
+            File.WriteAllText(Path.Combine(logs, "MultiplayerTest.txt"), text);
+            EditorUtility.DisplayDialog("Multiplayer loopback test", (normal.Passed && corrupt.Passed ? "PASSED.\n\n" : "FAILED.\n\n") + text, "OK");
+        }
+
         static GameData LoadData()
         {
             var data = GameDataLoader.Load();

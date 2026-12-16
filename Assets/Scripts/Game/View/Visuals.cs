@@ -27,10 +27,25 @@ namespace Wasteland
 
         static readonly Dictionary<Color, Material> materials = new Dictionary<Color, Material>();
         static Shader litShader;
+        static Material template;
 
+        /// <summary>
+        /// A lit material in this colour (cached per colour). Copied from Resources/Materials/WastelandLit: a saved
+        /// material is what makes Unity include URP's Lit shader in builds. Looking the shader up by name alone
+        /// works in the editor, but a build strips shaders no asset uses, and everything drew invisible.
+        /// </summary>
         public static Material MakeMaterial(Color color)
         {
             if (materials.TryGetValue(color, out var cached) && cached != null) return cached;
+
+            if (template == null) template = Resources.Load<Material>("Materials/WastelandLit");
+            if (template != null)
+            {
+                var copy = new Material(template) { color = color };
+                if (copy.HasProperty("_BaseColor")) copy.SetColor("_BaseColor", color);
+                materials[color] = copy;
+                return copy;
+            }
 
             if (litShader == null)
             {

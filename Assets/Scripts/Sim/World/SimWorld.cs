@@ -17,10 +17,11 @@ namespace Wasteland.Sim
         public int MapWidth;       // tiles
         public int MapHeight;      // tiles
         public Scenario Scenario;
+        public MapType MapType;    // which generator builds the map (0 = Ruins, so older setups and replays read the same)
 
         /// <summary>A sandbox match; size is the map's tiles per side (GameData [map] sandbox_size).</summary>
-        public static MatchSetup Sandbox(int seed, int size) =>
-            new MatchSetup { Seed = seed, MapWidth = size, MapHeight = size, Scenario = Scenario.Sandbox };
+        public static MatchSetup Sandbox(int seed, int size, MapType mapType = MapType.Ruins) =>
+            new MatchSetup { Seed = seed, MapWidth = size, MapHeight = size, Scenario = Scenario.Sandbox, MapType = mapType };
 
         public static MatchSetup CityCrossing(int seed) =>
             new MatchSetup { Seed = seed, MapWidth = 128, MapHeight = 128, Scenario = Scenario.CityCrossing };
@@ -80,15 +81,23 @@ namespace Wasteland.Sim
             Data = data;
             bool bases = setup.Scenario == Scenario.Sandbox;
             var deposit = data.Source("gas_deposit");
+            var iron = data.Sources.Find(x => x.Key == "iron_site");
+            var rad = data.Sources.Find(x => x.Key == "radioactive_site");
             Map = MapGrid.Generate(setup.Seed, setup.MapWidth, setup.MapHeight,
-                bases ? data.Start.FieldWrecks : 0, bases ? data.Start.ExpansionDeposits : 0, deposit.Width);
+                bases ? data.Start.FieldWrecks : 0, bases ? data.Start.ExpansionDeposits : 0, deposit.Width,
+                bases && iron != null ? data.Start.BaseIronSites : 0, bases && iron != null ? data.Start.ExpansionIronSites : 0,
+                iron != null ? iron.Width : 3, bases ? setup.MapType : MapType.Ruins,
+                bases && rad != null ? data.Start.BaseRadioactiveSites : 0, bases && rad != null ? data.Start.ExpansionRadioactiveSites : 0,
+                rad != null ? rad.Width : 3);
             Pathfinder = new Pathfinder(Map);
             Random = new DeterministicRandom(setup.Seed ^ 0x5EED);
             grid = new SpatialGrid(Map.WorldWidth, Map.WorldHeight);
             pipeOwner = new int[Map.Width * Map.Height];
             pipeProgress = new Fix[Map.Width * Map.Height];
             buildingAt = new int[Map.Width * Map.Height];
-            tileNetwork = new int[Map.Width * Map.Height];
+            tileNetwork = new int[PlayerCount][];
+            for (int p = 0; p < PlayerCount; p++) tileNetwork[p] = new int[Map.Width * Map.Height];
+            InitLines();
             for (int i = 0; i < pipeOwner.Length; i++) pipeOwner[i] = -1;
             for (int p = 0; p < PlayerCount; p++) Players[p] = new PlayerState(p, data.Resources.Count);
 
@@ -185,6 +194,15 @@ namespace Wasteland.Sim
                 case CommandType.SetRally: SetRally(command); break;
                 case CommandType.ReturnCargo: OrderReturnCargo(command); break;
                 case CommandType.Attack: OrderAttack(command); break;
+                case CommandType.Repair: OrderRepair(command); break;
+                case CommandType.CancelBuild: CancelBuild(command); break;
+                case CommandType.Cheat:
+                    Players[command.Player].CheatInstantBuild = (command.Param & 1) != 0;
+                    Players[command.Player].CheatFree = (command.Param & 2) != 0;
+                    break;
+                case CommandType.HoldPosition:
+                    foreach (var unit in OwnedUnits(command)) { ClearOrders(unit); unit.Holding = true; }
+                    break;
             }
         }
 
@@ -207,6 +225,7 @@ namespace Wasteland.Sim
             unit.UnloadProgress = Fix.Zero;
             unit.TargetId = 0;
             unit.HasGuard = false;
+            unit.Holding = false;
         }
 
         static void GiveOrder(SimUnit unit, UnitOrder order, bool queued)
@@ -225,8 +244,9 @@ namespace Wasteland.Sim
             if (group.Count == 0) return;
 
             Map.WorldToTile(target, out int clickX, out int clickY);
-            if (!Pathfinder.NearestWalkable(clickX, clickY, out int goalX, out int goalY)) return;
-            FlowField field = Pathfinder.GetField(goalX, goalY);
+            int owner = group[0].Owner;
+            if (!Pathfinder.NearestWalkable(clickX, clickY, out int goalX, out int goalY, owner)) return;
+            FlowField field = Pathfinder.GetField(goalX, goalY, owner);
 
             // Clicked on a ruin: centre the formation on the open ground next to it instead.
             FixVec2 center = goalX == clickX && goalY == clickY ? target : Map.TileCenter(goalX, goalY);
@@ -299,6 +319,7 @@ namespace Wasteland.Sim
                 foreach (int v in p.Gathered) Mix(ref h, v);
                 foreach (int v in p.Spent) Mix(ref h, v);
                 Mix(ref h, p.UnitsTrained);
+                Mix(ref h, (p.CheatInstantBuild ? 1 : 0) | (p.CheatFree ? 2 : 0));
                 Mix(ref h, p.BuildingsCompleted);
             }
 
@@ -312,6 +333,8 @@ namespace Wasteland.Sim
                 Mix(ref h, u.Position.Y.Raw);
                 Mix(ref h, u.Facing.X.Raw);
                 Mix(ref h, u.Facing.Y.Raw);
+                Mix(ref h, u.HealTargetId);
+                Mix(ref h, u.Upgrades);
                 Mix(ref h, u.Engaged ? 1 : 0);
                 Mix(ref h, u.Working ? 1 : 0);
                 Mix(ref h, u.Cargo);
@@ -328,6 +351,7 @@ namespace Wasteland.Sim
                 Mix(ref h, u.HasGuard ? 1 : 0);
                 Mix(ref h, u.GuardPosition.X.Raw);
                 Mix(ref h, u.GuardPosition.Y.Raw);
+                if (u.Holding) Mix(ref h, 0x484F4C44); // only mixed when set, so replays saved before hold existed still match
                 Mix(ref h, u.Orders.Count);
                 foreach (var o in u.Orders)
                 {
@@ -339,6 +363,7 @@ namespace Wasteland.Sim
                     Mix(ref h, o.GroupId);
                     Mix(ref h, o.GroupRadius.Raw);
                     Mix(ref h, o.TargetId);
+                    if (o.Force) Mix(ref h, 7);
                 }
             }
 
@@ -353,6 +378,10 @@ namespace Wasteland.Sim
                 Mix(ref h, b.BuildProgress.Raw);
                 Mix(ref h, b.IsComplete ? 1 : 0);
                 Mix(ref h, b.TrainProgress.Raw);
+                Mix(ref h, b.HeadPaid ? 1 : 0);
+                Mix(ref h, b.Paid ? 1 : 0);
+                if (b.Dumped != null) foreach (int d in b.Dumped) Mix(ref h, d);
+                Mix(ref h, b.PipeJobId);
                 Mix(ref h, b.ProductionCarry.Raw);
                 Mix(ref h, b.HasRally ? 1 : 0);
                 Mix(ref h, b.Rally.X.Raw);
@@ -360,6 +389,9 @@ namespace Wasteland.Sim
                 Mix(ref h, b.RallyNodeId);
                 Mix(ref h, b.NetworkId);
                 Mix(ref h, b.Hp.Raw);
+                Mix(ref h, b.Cooldown.Raw);
+                Mix(ref h, b.TargetId);
+                Mix(ref h, b.RepairOwed.Raw);
                 Mix(ref h, b.Queue.Count);
                 foreach (var q in b.Queue) Mix(ref h, q.TypeId);
                 if (b.Store != null) foreach (int v in b.Store) Mix(ref h, v);
@@ -387,7 +419,9 @@ namespace Wasteland.Sim
             {
                 Mix(ref h, j.Id);
                 Mix(ref h, j.Tiles.Count);
+                Mix(ref h, (int)j.Kind);
             }
+            MixLines(ref h);
             return h;
         }
 

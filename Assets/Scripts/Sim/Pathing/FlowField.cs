@@ -22,19 +22,21 @@ namespace Wasteland.Sim
         readonly MapGrid map;
         readonly int[] cost;
         readonly List<int> goals;
+        readonly int player;   // whose units use it (other players' gates block them), or MapGrid.AnyPlayer
 
         /// <summary>Last tick this field was asked for (cache bookkeeping only, never affects the game).</summary>
         internal int LastUsed;
 
-        public FlowField(MapGrid map, int goalX, int goalY) : this(map, new List<int> { goalY * map.Width + goalX }) { }
+        public FlowField(MapGrid map, int goalX, int goalY, int player = MapGrid.AnyPlayer) : this(map, new List<int> { goalY * map.Width + goalX }, player) { }
 
         /// <summary>
         /// A field toward the nearest of several goal tiles (tile indexes, y * width + x). Used to reach
         /// "anywhere beside this building": every open tile around it is a goal.
         /// </summary>
-        public FlowField(MapGrid map, List<int> goalTiles)
+        public FlowField(MapGrid map, List<int> goalTiles, int player = MapGrid.AnyPlayer)
         {
             this.map = map;
+            this.player = player;
             goals = goalTiles;
             GoalX = goalTiles.Count > 0 ? goalTiles[0] % map.Width : 0;
             GoalY = goalTiles.Count > 0 ? goalTiles[0] / map.Width : 0;
@@ -50,7 +52,7 @@ namespace Wasteland.Sim
             var heap = new MinHeap();
             foreach (int goal in goals)
             {
-                if (map.IsBlocked(goal % w, goal / w) || cost[goal] == 0) continue;
+                if (map.IsBlockedFor(player, goal % w, goal / w) || cost[goal] == 0) continue;
                 cost[goal] = 0;
                 heap.Push(0, goal);
             }
@@ -64,7 +66,7 @@ namespace Wasteland.Sim
                 for (int d = 0; d < 8; d++)
                 {
                     int nx = x + DX[d], ny = y + DY[d];
-                    if (!map.CanStep(x, y, d)) continue;
+                    if (!map.CanStepFor(player, x, y, d)) continue;
                     int n = ny * w + nx;
                     int nc = c + (d < 4 ? StraightCost : DiagonalCost);
                     if (nc < cost[n])
@@ -89,7 +91,7 @@ namespace Wasteland.Sim
             bool found = false;
             for (int d = 0; d < 8; d++)
             {
-                if (!map.CanStep(x, y, d)) continue;
+                if (!map.CanStepFor(player, x, y, d)) continue;
                 int c = cost[(y + DY[d]) * map.Width + x + DX[d]];
                 if (c < best)
                 {

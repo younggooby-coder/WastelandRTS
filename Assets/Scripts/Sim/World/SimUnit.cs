@@ -9,7 +9,8 @@ namespace Wasteland.Sim
         Gather = 3,      // workers: harvest a resource node, carry loads home, repeat
         Construct = 4,   // workers: build (or help build) a construction site or pipe
         ReturnCargo = 5, // workers: take what they're carrying to a particular depository
-        Attack = 6       // attack one target (TargetId: unit or building id; a pipe tile is -(tile index + 1))
+        Attack = 6,      // attack one target (TargetId: unit or building id; a pipe tile is -(tile index + 1))
+        Repair = 7       // workers: repair one of your finished buildings (TargetId), paying scrap as they go
     }
 
     /// <summary>One queued order. Units work through their list front to back (Shift-click adds to the end).</summary>
@@ -21,8 +22,9 @@ namespace Wasteland.Sim
         public int GroupId;         // move orders: every unit given this order by the same command shares it
         public Fix GroupRadius;     // move orders: how spread out the group's formation is
         public int TargetId;        // gather: resource node id (0 = nearest one). construct: building or pipe job. return: depository
+        public bool Force;          // attack: ordered on purpose, so allowed on the unit's own side's things too
 
-        public bool IsWork => Type == OrderType.Gather || Type == OrderType.Construct || Type == OrderType.ReturnCargo;
+        public bool IsWork => Type == OrderType.Gather || Type == OrderType.Construct || Type == OrderType.ReturnCargo || Type == OrderType.Repair;
         public UnitOrder Clone() => (UnitOrder)MemberwiseClone();
     }
 
@@ -61,6 +63,11 @@ namespace Wasteland.Sim
 
         /// <summary>Ticks in a row this unit has barely moved while trying to.</summary>
         public int StuckTicks;
+        public int Upgrades;            // bit mask of UpgradeType.Bit this unit has received (kept for good)
+        public int HealTargetId;        // mechanics: the unit it's mending this tick (0 = none)
+        public int AimId;               // what its turret points at (looks only): its target, or while driving the target
+                                        // it would pick if it stood still (turret units only; not part of the game state)
+        public bool FetchingScrap;      // building a wall: off filling up with scrap to pay for the next tiles
 
         // ---- Combat ----
         public Fix Hp;
@@ -69,6 +76,7 @@ namespace Wasteland.Sim
         public bool Chasing;            // moving toward its target this tick
         public bool HasGuard;           // idle units remember where they stood, and walk back after a chase
         public FixVec2 GuardPosition;
+        public bool Holding;            // hold position: while idle, shoot only what's in weapon range, never move
 
         public SimUnit(int id, int owner, UnitArchetype type, FixVec2 position)
         {
@@ -100,10 +108,18 @@ namespace Wasteland.Sim
 
         public readonly List<UnitArchetype> Queue = new List<UnitArchetype>(); // training queue, front first
         public Fix TrainProgress;              // seconds of training done on Queue[0]
+        public bool HeadPaid;                  // Queue[0] has been paid for and is in production (the rest are unpaid)
+        public bool Paid;                      // construction paid for (sites pay once their pipe is laid and work starts)
+        public int[] Dumped;                   // sites: resources scavengers dumped straight in from their loads (the network
+                                               // pays only the rest); cancelling the site drops this on the ground
+        public int PipeJobId;                  // the pipe placed with this site (0 = none); it's laid before the building is paid for
         public Fix ProductionCarry;            // extractors: fraction of the next unit of output
         public int[] Store;                    // depositories: resources stored here (null otherwise)
         public int NetworkId;                  // 0 while under construction
         public Fix Hp;
+        public Fix Cooldown;                   // armed buildings: seconds until the next shot
+        public int TargetId;                   // armed buildings: what it's shooting; repair buildings: who it's healing
+        public Fix RepairOwed;                 // scrap owed for repairs so far, below one whole unit (paid as it adds up)
         public bool HasRally;
         public FixVec2 Rally;
         public int RallyNodeId;                // rally on a resource node: new workers start gathering there
@@ -172,6 +188,8 @@ namespace Wasteland.Sim
         public readonly int[] Spent;
         public int UnitsTrained;
         public int BuildingsCompleted;
+        public bool CheatInstantBuild;    // debug (offline only): buildings and lines finish the moment they're placed
+        public bool CheatFree;            // debug (offline only): nothing costs anything
 
         public PlayerState(int index, int resourceCount)
         {
@@ -192,6 +210,7 @@ namespace Wasteland.Sim
         public readonly List<SimBuilding> Buildings = new List<SimBuilding>();     // id order
         public readonly List<SimBuilding> Depositories = new List<SimBuilding>();  // id order
         public int Supply, Demand;
+        public int Upgrades;            // bit mask: upgrades granted by finished buildings on this network
 
         public PowerNetwork(int id, int owner) { Id = id; Owner = owner; }
 
