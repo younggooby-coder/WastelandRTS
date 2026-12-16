@@ -665,7 +665,7 @@ namespace Wasteland.Sim
             var unit = SpawnUnit(b.Owner, type, Map.TileCenter(sx, sy));
             Players[b.Owner].UnitsTrained++;
             var home = NetworkOf(b);
-            if (home != null) unit.Upgrades |= home.Upgrades; // new units roll out with every upgrade on the network
+            if (home != null) TakeUpgrades(unit, home); // new units roll out with every upgrade on the network
             if (!b.HasRally) return;
 
             if (b.RallyNodeId != 0 && unit.IsWorker && nodesById.TryGetValue(b.RallyNodeId, out var node) && unit.Type.CanHarvest(node.Type))
@@ -834,7 +834,12 @@ namespace Wasteland.Sim
                     net.Supply += b.Type.PowerSupply;
                     net.Demand += b.Type.PowerDemand;
                     if (b.Store != null) net.Depositories.Add(b);
-                    if (b.IsComplete) foreach (var up in b.Type.Grants) net.Upgrades |= up.Bit;
+                    if (b.IsComplete)
+                        foreach (var up in b.Type.Grants)
+                        {
+                            if (net.UpgradeLevels == null) net.UpgradeLevels = new int[Data.Upgrades.Count];
+                            if (up.Stackable || net.UpgradeLevels[up.Index] == 0) net.UpgradeLevels[up.Index]++;
+                        }
                 }
             }
         }
@@ -858,17 +863,109 @@ namespace Wasteland.Sim
                 bool hq = b.Store != null && IsHeadquarters(b.Type);
                 if (!repair && !hq) continue;
                 var net = NetworkOf(b);
-                if (net == null || net.Upgrades == 0) continue;
+                if (net == null || net.UpgradeLevels == null) continue;
                 Fix reach = repair ? b.Type.HealRange : MapGrid.TileSize * Fix.FromInt(b.Width > b.Height ? b.Width : b.Height) / Fix.FromInt(2) + Fix.FromInt(8);
                 Fix reach2 = reach * reach;
                 foreach (var u in units)
                 {
-                    if (u.Owner != b.Owner || !u.IsAlive || (u.Upgrades & net.Upgrades) == net.Upgrades) continue;
+                    if (u.Owner != b.Owner || !u.IsAlive) continue;
                     if (FixVec2.SqrDistance(u.Position, b.Center) > reach2) continue;
-                    u.Upgrades |= net.Upgrades;
-                    RecentUpgrades.Add(new UpgradeEvent { Tick = Tick, UnitId = u.Id });
+                    if (TakeUpgrades(u, net)) RecentUpgrades.Add(new UpgradeEvent { Tick = Tick, UnitId = u.Id });
                 }
             }
+        }
+
+        /// <summary>Raises the unit's upgrade levels to the network's. True if anything went up.</summary>
+        bool TakeUpgrades(SimUnit u, PowerNetwork net)
+        {
+            if (net.UpgradeLevels == null) return false;
+            bool gained = false;
+            for (int i = 0; i < net.UpgradeLevels.Length; i++)
+            {
+                int have = u.UpgradeLevels != null ? u.UpgradeLevels[i] : 0;
+                if (net.UpgradeLevels[i] <= have) continue;
+                if (u.UpgradeLevels == null) u.UpgradeLevels = new int[Data.Upgrades.Count];
+                u.UpgradeLevels[i] = net.UpgradeLevels[i];
+                gained = true;
+            }
+            return gained;
+        }
+
+        /// <summary>The level of an upgrade this unit has (0 = none).</summary>
+        public static int LevelOf(SimUnit u, UpgradeType up) => u.UpgradeLevels != null ? u.UpgradeLevels[up.Index] : 0;
+
+        /// <summary>Extra weapon damage from this unit's upgrades, as a fraction (0.3 = +30%).</summary>
+        public Fix DamageBonusOf(SimUnit u)
+        {
+            Fix bonus = Fix.Zero;
+            if (u.UpgradeLevels == null) return bonus;
+            foreach (var up in Data.Upgrades)
+                if (up.DamagePerLevel > Fix.Zero && up.AppliesToWeapon(u.Type)) bonus += up.DamagePerLevel * Fix.FromInt(u.UpgradeLevels[up.Index]);
+            return bonus;
+        }
+
+        /// <summary>Extra weapon range from this unit's upgrades, in world units.</summary>
+        public Fix RangeBonusOf(SimUnit u)
+        {
+            Fix bonus = Fix.Zero;
+            if (u.UpgradeLevels == null) return bonus;
+            foreach (var up in Data.Upgrades)
+                if (up.RangePerLevel > Fix.Zero && up.AppliesToWeapon(u.Type)) bonus += up.RangePerLevel * Fix.FromInt(u.UpgradeLevels[up.Index]);
+            return bonus;
+        }
+
+        /// <summary>For the HUD: a unit's upgrade bonuses (as above).</summary>
+        public Fix DamageBonus(SimUnit u) => DamageBonusOf(u);
+        public Fix RangeBonus(SimUnit u) => RangeBonusOf(u);
+
+        /// <summary>The share of incoming damage this unit's upgrades block (capped at 60%).</summary>
+        public Fix ResistOf(SimUnit u)
+        {
+            Fix r = Fix.Zero;
+            if (u.UpgradeLevels == null) return r;
+            foreach (var up in Data.Upgrades)
+                if (up.ResistPerLevel > Fix.Zero) r += up.ResistPerLevel * Fix.FromInt(u.UpgradeLevels[up.Index]);
+            Fix cap = Fix.Ratio(3, 5);
+            return r > cap ? cap : r;
+        }
+
+        // Armed buildings (the Gatling tower) use the upgrades on the network they're piped into, live: they gain
+        // or lose them as labs on that network are finished or lost. Weapon bonuses go by their weapon type.
+
+        int NetLevel(SimBuilding b, UpgradeType up)
+        {
+            var net = NetworkOf(b);
+            return net != null && net.UpgradeLevels != null ? net.UpgradeLevels[up.Index] : 0;
+        }
+
+        bool UpgradeFitsBuilding(UpgradeType up, BuildingArchetype t) => up.AppliesTo == "all" || (t.HasWeapon && t.WeaponType == up.AppliesTo);
+
+        public Fix TowerDamageBonus(SimBuilding b)
+        {
+            Fix bonus = Fix.Zero;
+            if (!b.Type.HasWeapon) return bonus;
+            foreach (var up in Data.Upgrades)
+                if (up.DamagePerLevel > Fix.Zero && UpgradeFitsBuilding(up, b.Type)) bonus += up.DamagePerLevel * Fix.FromInt(NetLevel(b, up));
+            return bonus;
+        }
+
+        public Fix TowerRangeBonus(SimBuilding b)
+        {
+            Fix bonus = Fix.Zero;
+            if (!b.Type.HasWeapon) return bonus;
+            foreach (var up in Data.Upgrades)
+                if (up.RangePerLevel > Fix.Zero && UpgradeFitsBuilding(up, b.Type)) bonus += up.RangePerLevel * Fix.FromInt(NetLevel(b, up));
+            return bonus;
+        }
+
+        public Fix TowerResist(SimBuilding b)
+        {
+            Fix r = Fix.Zero;
+            if (!b.Type.HasWeapon) return r;
+            foreach (var up in Data.Upgrades)
+                if (up.ResistPerLevel > Fix.Zero) r += up.ResistPerLevel * Fix.FromInt(NetLevel(b, up));
+            Fix cap = Fix.Ratio(3, 5);
+            return r > cap ? cap : r;
         }
 
         static bool IsHeadquarters(BuildingArchetype t)
@@ -885,16 +982,16 @@ namespace Wasteland.Sim
         Fix UpgradedSpeed(SimUnit unit)
         {
             Fix speed = unit.Type.Speed;
-            if (unit.Upgrades != 0)
-                foreach (var up in Data.Upgrades) if ((unit.Upgrades & up.Bit) != 0) speed = speed * up.SpeedMultiplier;
+            if (unit.UpgradeLevels != null)
+                foreach (var up in Data.Upgrades) if (unit.UpgradeLevels[up.Index] > 0) speed = speed * up.SpeedMultiplier;
             return speed;
         }
 
         /// <summary>Whether this unit has an upgrade that lets it shoot on the move.</summary>
         public bool FiresWhileMoving(SimUnit unit)
         {
-            if (unit.Upgrades == 0) return false;
-            foreach (var up in Data.Upgrades) if (up.FireWhileMoving && (unit.Upgrades & up.Bit) != 0) return true;
+            if (unit.UpgradeLevels == null) return false;
+            foreach (var up in Data.Upgrades) if (up.FireWhileMoving && unit.UpgradeLevels[up.Index] > 0) return true;
             return false;
         }
 

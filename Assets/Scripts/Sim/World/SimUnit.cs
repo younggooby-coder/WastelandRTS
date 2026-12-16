@@ -63,7 +63,7 @@ namespace Wasteland.Sim
 
         /// <summary>Ticks in a row this unit has barely moved while trying to.</summary>
         public int StuckTicks;
-        public int Upgrades;            // bit mask of UpgradeType.Bit this unit has received (kept for good)
+        public int[] UpgradeLevels;     // per UpgradeType.Index: the level this unit has received (kept for good); null = none
         public int HealTargetId;        // mechanics: the unit it's mending this tick (0 = none)
         public int AimId;               // what its turret points at (looks only): its target, or while driving the target
                                         // it would pick if it stood still (turret units only; not part of the game state)
@@ -210,7 +210,8 @@ namespace Wasteland.Sim
         public readonly List<SimBuilding> Buildings = new List<SimBuilding>();     // id order
         public readonly List<SimBuilding> Depositories = new List<SimBuilding>();  // id order
         public int Supply, Demand;
-        public int Upgrades;            // bit mask: upgrades granted by finished buildings on this network
+        public int[] UpgradeLevels;     // per UpgradeType.Index: finished granting buildings on this network (1 at most
+                                        // for upgrades that don't stack); null = none
 
         public PowerNetwork(int id, int owner) { Id = id; Owner = owner; }
 

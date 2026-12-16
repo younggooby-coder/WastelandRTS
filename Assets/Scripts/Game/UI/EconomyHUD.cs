@@ -735,8 +735,7 @@ namespace Wasteland
         {
             var units = SelectedUnits(world);
             bool single = units.Count == 1;
-            Fix dmg = world.DamageBonus(driver.LocalPlayer), rng = world.RangeBonus(driver.LocalPlayer);
-            bool upgrades = !single && (dmg > Fix.Zero || rng > Fix.Zero);
+            bool upgrades = false; // upgrades are per unit now: a single unit's panel lists them
 
             float maxWidth = Screen.width - 2f * (MinimapHUD.Size + 24f);
             float width = single ? Mathf.Min(620f, maxWidth) : Mathf.Clamp(units.Count * (ArmyTile + 3f) + 2f * TrayPad, 404f + 2f * TrayPad, Mathf.Min(820f, maxWidth));
@@ -763,10 +762,7 @@ namespace Wasteland
 
             if (upgrades)
             {
-                var sb = new StringBuilder("<color=#9fd8ff>Upgrades:");
-                if (dmg > Fix.Zero) sb.Append(" damage +").Append(Mathf.RoundToInt(dmg.ToFloat() * 100f)).Append('%');
-                if (rng > Fix.Zero) sb.Append(" range +").Append((rng.ToFloat() / MapGrid.TileSize.ToFloat()).ToString("0.#")).Append(" tiles");
-                GUI.Label(new Rect(x0, y, inner, 18f), sb.Append("</color>").ToString(), small);
+                GUI.Label(new Rect(x0, y, inner, 18f), "", small);
                 y += 18f;
             }
 
@@ -960,18 +956,23 @@ namespace Wasteland
             if (t.Flying) sb.Append("  ·  flying");
             sb.Append("  ·  speed ").Append(t.Speed.ToFloat().ToString("0.#"));
             GUILayout.Label(sb.ToString(), small);
-            if (u.Upgrades != 0)
+            if (u.UpgradeLevels != null)
             {
-                var ups = new StringBuilder("<color=#c8ff6a>Has:");
+                var ups = new StringBuilder("<color=#c8ff6a>Upgrades:");
                 bool first = true;
                 foreach (var up in world.Data.Upgrades)
-                    if ((u.Upgrades & up.Bit) != 0) { ups.Append(first ? " " : ", ").Append(up.Name).Append(" (").Append(up.Description).Append(')'); first = false; }
+                {
+                    int lv = SimWorld.LevelOf(u, up);
+                    if (lv == 0) continue;
+                    ups.Append(first ? " " : ", ").Append(up.Name).Append(up.Stackable ? " +" + lv : "");
+                    first = false;
+                }
                 GUILayout.Label(ups.Append("</color>").ToString(), small);
             }
 
             if (t.HasWeapon)
             {
-                Fix dmgBonus = world.DamageBonus(u.Owner), rangeBonus = world.RangeBonus(u.Owner);
+                Fix dmgBonus = world.DamageBonus(u), rangeBonus = world.RangeBonus(u);
                 float dmg = t.WeaponDamage.ToFloat() * (1f + dmgBonus.ToFloat());
                 float range = (t.WeaponRange + rangeBonus).ToFloat() / MapGrid.TileSize.ToFloat();
                 var w = new StringBuilder("Weapon: ").Append(dmg.ToString("0.#")).Append(' ').Append(t.WeaponType).Append(" damage every ")
@@ -1079,15 +1080,32 @@ namespace Wasteland
                         return "Working: " + (b.Type.ProductionRate.ToFloat() * 60f).ToString("0") + " " + b.Type.Produces.Name.ToLowerInvariant() + " per minute into the network.";
                     if (b.Type.PowerSupply > 0) return "Supplying " + b.Type.PowerSupply + " power to its network.";
                     if (b.Type.HasWeapon)
-                        return "Guarding: " + b.Type.WeaponDamage.ToFloat().ToString("0.#") + " " + b.Type.WeaponType + " damage every " +
+                    {
+                        Fix tdmg = world.TowerDamageBonus(b), trng = world.TowerRangeBonus(b), tres = world.TowerResist(b);
+                        string ups = tdmg > Fix.Zero || trng > Fix.Zero || tres > Fix.Zero
+                            ? "  <color=#c8ff6a>Network upgrades: " + (tdmg > Fix.Zero ? "+" + Mathf.RoundToInt(tdmg.ToFloat() * 100f) + "% damage " : "") +
+                              (trng > Fix.Zero ? "+" + (trng.ToFloat() / MapGrid.TileSize.ToFloat()).ToString("0.#") + " tiles range " : "") +
+                              (tres > Fix.Zero ? "takes " + Mathf.RoundToInt(tres.ToFloat() * 100f) + "% less damage" : "") + "</color>" : "";
+                        return "Guarding: " + (b.Type.WeaponDamage.ToFloat() * (1f + tdmg.ToFloat())).ToString("0.#") + " " + b.Type.WeaponType + " damage every " +
                                b.Type.WeaponCooldown.ToFloat().ToString("0.##") + " s at anything within " +
-                               ((b.Type.WeaponRange + world.RangeBonus(b.Owner)).ToFloat() / MapGrid.TileSize.ToFloat()).ToString("0.#") + " tiles" +
-                               (b.TargetId != 0 ? " - firing now." : ".");
+                               ((b.Type.WeaponRange + trng).ToFloat() / MapGrid.TileSize.ToFloat()).ToString("0.#") + " tiles" +
+                               (b.TargetId != 0 ? " - firing now." : ".") + ups;
+                    }
                     if (b.Type.HealRate > Fix.Zero)
                         return "Repairing " + b.Type.HealRate.ToFloat().ToString("0.#") + " hp a second: the most damaged of your units standing still within " +
                                (b.Type.HealRange.ToFloat() / MapGrid.TileSize.ToFloat()).ToString("0.#") + " tiles" + (b.TargetId != 0 ? " - repairing now." : ".");
-                    if (b.Type.UpgradeDamage > Fix.Zero) return "Working: all your units deal +" + Mathf.RoundToInt(b.Type.UpgradeDamage.ToFloat() * 100f) + "% weapon damage (less when short of power).";
-                    if (b.Type.UpgradeRange > Fix.Zero) return "Working: all your units shoot " + (b.Type.UpgradeRange.ToFloat() / MapGrid.TileSize.ToFloat()).ToString("0.#") + " tiles farther (less when short of power).";
+                    if (b.Type.Grants.Count > 0)
+                    {
+                        var net = world.NetworkOf(b);
+                        var gsb = new StringBuilder("Working: its network hands out ");
+                        for (int i = 0; i < b.Type.Grants.Count; i++)
+                        {
+                            var up = b.Type.Grants[i];
+                            int lv = net != null && net.UpgradeLevels != null ? net.UpgradeLevels[up.Index] : 0;
+                            gsb.Append(i > 0 ? ", " : "").Append(up.Name).Append(up.Stackable ? " +" + lv : "").Append(" (").Append(up.Description).Append(')');
+                        }
+                        return gsb.Append(". New units roll out with it; older ones pick it up at a Command HQ or Repair bay on this network.").ToString();
+                    }
                     return "Working at full power.";
             }
         }

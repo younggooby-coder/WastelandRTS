@@ -156,7 +156,14 @@ namespace Wasteland.Sim
         public string Description = "";
         public Fix SpeedMultiplier = Fix.One; // speed = 1.25: moves 25% faster
         public bool FireWhileMoving;          // fire_while_moving = yes: shoots what's in range while driving
-        public int Bit => 1 << Index;
+        public bool Stackable;                // stackable = yes: each granting building on a network adds a level
+        public string AppliesTo = "all";      // applies_to = kinetic / explosive / ...: only weapons of that type
+        public Fix DamagePerLevel;            // damage = 0.15: +15% weapon damage per level
+        public Fix RangePerLevel;             // range = 2: +2 world units (1 tile) of weapon range per level
+        public Fix ResistPerLevel;            // resist = 0.08: takes 8% less damage per level (all damage types)
+
+        /// <summary>Whether this upgrade's weapon bonuses apply to a unit of this type.</summary>
+        public bool AppliesToWeapon(UnitArchetype t) => AppliesTo == "all" || (t.HasWeapon && t.WeaponType == AppliesTo);
     }
 
     public sealed class BuildingArchetype
@@ -387,11 +394,15 @@ namespace Wasteland.Sim
 
             foreach (var s in sections.FindAll(x => x.Kind == "upgrade"))
             {
-                if (data.Upgrades.Count >= 30) throw new DataException(s.Line, s.Where + ": at most 30 kinds of [upgrade]");
                 var up = new UpgradeType { Index = data.Upgrades.Count, Key = s.Key, Name = s.Values.ContainsKey("name") ? s.Text("name") : s.Key };
                 if (s.Values.ContainsKey("description")) up.Description = s.Text("description");
                 if (s.Values.ContainsKey("speed")) up.SpeedMultiplier = s.Number("speed");
                 up.FireWhileMoving = s.Flag("fire_while_moving", false);
+                up.Stackable = s.Flag("stackable", false);
+                if (s.Values.ContainsKey("applies_to")) up.AppliesTo = s.Text("applies_to").ToLowerInvariant();
+                if (s.Values.ContainsKey("damage")) up.DamagePerLevel = s.Number("damage");
+                if (s.Values.ContainsKey("range")) up.RangePerLevel = s.Number("range");
+                if (s.Values.ContainsKey("resist")) up.ResistPerLevel = s.Number("resist");
                 data.Upgrades.Add(up);
             }
 

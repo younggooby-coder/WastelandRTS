@@ -334,7 +334,7 @@ namespace Wasteland.Sim
                 Mix(ref h, u.Facing.X.Raw);
                 Mix(ref h, u.Facing.Y.Raw);
                 Mix(ref h, u.HealTargetId);
-                Mix(ref h, u.Upgrades);
+                if (u.UpgradeLevels != null) foreach (int lv in u.UpgradeLevels) Mix(ref h, lv);
                 Mix(ref h, u.Engaged ? 1 : 0);
                 Mix(ref h, u.Working ? 1 : 0);
                 Mix(ref h, u.Cargo);

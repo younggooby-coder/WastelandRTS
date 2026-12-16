@@ -260,41 +260,10 @@ namespace Wasteland.Sim
 
         // ---------- Upgrades ----------
 
-        readonly Fix[] damageBonus = new Fix[PlayerCount];
-        readonly Fix[] rangeBonus = new Fix[PlayerCount];
+        // Upgrades are per unit now (Ballistics, Concussive, Resistances, Nitrous...): see SimWorld.Economy's
+        // Upgrades section. Defensive buildings don't get any.
 
-        /// <summary>Extra weapon damage for this player's units, as a fraction (0.15 = +15%).</summary>
-        public Fix DamageBonus(int player) => damageBonus[player];
-
-        /// <summary>Extra weapon range for this player's units, in world units.</summary>
-        public Fix RangeBonus(int player) => rangeBonus[player];
-
-        /// <summary>Recomputed every tick from the upgrade buildings (derived state, so not hashed separately).</summary>
-        void UpdateUpgrades()
-        {
-            for (int p = 0; p < PlayerCount; p++) { damageBonus[p] = Fix.Zero; rangeBonus[p] = Fix.Zero; }
-            foreach (var b in buildings)
-            {
-                if (!b.IsComplete || !b.IsAlive) continue;
-                if (b.Type.UpgradeDamage == Fix.Zero && b.Type.UpgradeRange == Fix.Zero) continue;
-                // The Command HQ is what hands upgrades to your units: only upgrade buildings on a network with one count.
-                var net = NetworkOf(b);
-                if (net == null || !HasHeadquarters(net)) continue;
-                Fix power = PowerFraction(b);
-                damageBonus[b.Owner] += b.Type.UpgradeDamage * power;
-                rangeBonus[b.Owner] += b.Type.UpgradeRange * power;
-            }
-        }
-
-        /// <summary>A Command HQ (a depository that trains workers) is on this network - a scrap depot isn't enough.</summary>
-        static bool HasHeadquarters(PowerNetwork net)
-        {
-            foreach (var d in net.Depositories)
-                foreach (var t in d.Type.Trains) if (t.IsWorker) return true;
-            return false;
-        }
-
-        Fix WeaponRange(SimUnit unit) => unit.Type.WeaponRange + rangeBonus[unit.Owner];
+        Fix WeaponRange(SimUnit unit) => unit.Type.WeaponRange + RangeBonusOf(unit);
 
         /// <summary>Line of fire: ruins block it, unless the shooter or the target is flying.</summary>
         bool ShotClear(SimUnit unit, int targetId, FixVec2 aim)
@@ -308,7 +277,6 @@ namespace Wasteland.Sim
         {
             if (Tick % VisionRefreshTicks == 0) RefreshVision();
             TrimEvents();
-            UpdateUpgrades();
             HandOutUpgrades();
 
             foreach (var unit in units)
@@ -493,7 +461,7 @@ namespace Wasteland.Sim
             if (b.Cooldown > Fix.Zero) b.Cooldown -= TickDuration * power;
 
             FixVec2 from = b.Center;
-            Fix range = b.Type.WeaponRange + rangeBonus[b.Owner];
+            Fix range = b.Type.WeaponRange + TowerRangeBonus(b); // the upgrades on its network (Ballistics...)
             int target = b.TargetId;
             for (int attempt = 0; attempt < 2; attempt++)
             {
@@ -505,7 +473,7 @@ namespace Wasteland.Sim
                     if (b.Cooldown <= Fix.Zero)
                     {
                         var t = b.Type;
-                        Shoot(b.Owner, 0, true, from, t.WeaponDamage, t.WeaponType, t.BonusVs, target, aim, b.Id);
+                        Shoot(b.Owner, 0, true, from, t.WeaponDamage * (Fix.One + TowerDamageBonus(b)), t.WeaponType, t.BonusVs, target, aim, b.Id);
                         b.Cooldown = t.WeaponCooldown;
                     }
                     return;
@@ -552,7 +520,7 @@ namespace Wasteland.Sim
         void Fire(SimUnit shooter, int targetId, FixVec2 aim)
         {
             var t = shooter.Type;
-            Shoot(shooter.Owner, t.TypeId, false, shooter.Position, t.WeaponDamage, t.WeaponType, t.BonusVs, targetId, aim, shooter.Id);
+            Shoot(shooter.Owner, t.TypeId, false, shooter.Position, t.WeaponDamage * (Fix.One + DamageBonusOf(shooter)), t.WeaponType, t.BonusVs, targetId, aim, shooter.Id);
         }
 
         /// <summary>One shot from a unit or an armed building: records it for the view and deals the damage.</summary>
@@ -584,13 +552,13 @@ namespace Wasteland.Sim
             }
             if (unitsById.TryGetValue(targetId, out var u))
             {
-                u.Hp -= Damage(w, u.Type.ArmorClass, u.Type.Armor, u.Type.Resist, InCover(u));
+                u.Hp -= Damage(w, u.Type.ArmorClass, u.Type.Armor, u.Type.Resist, InCover(u)) * (Fix.One - ResistOf(u)); // Resistances upgrade
                 if (u.Hp <= Fix.Zero && !pendingDeadUnits.Contains(u)) pendingDeadUnits.Add(u);
                 return;
             }
             if (buildingsById.TryGetValue(targetId, out var b))
             {
-                b.Hp -= Damage(w, "building", b.Type.Armor, b.Type.Resist, false);
+                b.Hp -= Damage(w, "building", b.Type.Armor, b.Type.Resist, false) * (Fix.One - TowerResist(b)); // armed buildings: Resistances
                 if (b.Hp <= Fix.Zero && !pendingDeadBuildings.Contains(b)) pendingDeadBuildings.Add(b);
             }
         }
@@ -605,7 +573,7 @@ namespace Wasteland.Sim
         Fix Damage(Weapon w, string armorClass, Fix armor, Dictionary<string, Fix> resist, bool cover)
         {
             Fix bonus = w.BonusVs != null && w.BonusVs.TryGetValue(armorClass, out Fix m) ? m : Fix.One;
-            Fix raw = w.Damage * (Fix.One + damageBonus[w.Owner]) * bonus;
+            Fix raw = w.Damage * bonus;
             if (resist != null && resist.TryGetValue(w.Type, out Fix blocked)) raw = raw * (Fix.One - blocked);
             Fix dealt = Fix.Max(raw - armor, raw * Data.Combat.MinDamage);
             if (cover) dealt = dealt * (Fix.One - Data.Combat.CoverReduction);

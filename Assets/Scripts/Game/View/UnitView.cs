@@ -125,6 +125,16 @@ namespace Wasteland
                 // Armoured service truck with a welding arm ("Turret") whose green torch tip is the "Muzzle".
                 UnitModels.Mechanic(body, team);
             }
+            else if (type.Key == "flame_tank")
+            {
+                // Heavy war-truck with a flame projector turret ("Turret", "Muzzle" at the nozzle) and napalm tanks.
+                UnitModels.FlameTank(body, team);
+            }
+            else if (type.Key == "flame_car")
+            {
+                // Armoured dune buggy with a pintle flamethrower on a small turret ("Turret", "Muzzle" at the nozzle).
+                UnitModels.FlameCar(body, team);
+            }
             else if (type.Key == "tank")
             {
                 // Heavy armoured war-truck with a big turret on a riser ("Turret" turns toward the target).

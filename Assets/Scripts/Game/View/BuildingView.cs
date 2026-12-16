@@ -31,6 +31,9 @@ namespace Wasteland
         MechanicDepotModel mechanicDepot;
         NitrousPlantModel nitrousPlant;
         RunGunLabModel runGunLab;
+        BallisticsLabModel ballisticsLab;
+        ConcussiveLabModel concussiveLab;
+        ResistancesLabModel resistancesLab;
         bool gateOpen;
         Vector3? gateTrack;
 
@@ -119,23 +122,17 @@ namespace Wasteland
                     armored = ArmoredFactoryModel.Build(f, w, d, team);
                     lampPos = armored.LampPos;
                     break;
-                case "damage_upgrade":
-                    // A munitions works: squat forge with a smokestack and a stack of shells.
-                    Visuals.Shape(PrimitiveType.Cube, f, "Forge", new Vector3(0f, 1.2f, 0f), new Vector3(w, 2.4f, d), Steel);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Smokestack", new Vector3(w * 0.3f, 3.2f, d * 0.25f), new Vector3(0.6f, 2f, 0.6f), DarkSteel);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Stripe", new Vector3(0f, 2.45f, 0f), new Vector3(w * 0.9f, 0.1f, d * 0.25f), team);
-                    for (int i = 0; i < 3; i++)
-                        Visuals.Shape(PrimitiveType.Cylinder, f, "Shell", new Vector3(-w * 0.3f + i * 0.45f, 2.75f, -d * 0.2f), new Vector3(0.3f, 0.3f, 0.3f), new Color(0.75f, 0.55f, 0.25f));
-                    lightHeight = 2.8f;
+                case "ballistics_lab":
+                    ballisticsLab = BallisticsLabModel.Build(f, w, d, team);
+                    lampPos = ballisticsLab.LampPos;
                     break;
-                case "range_upgrade":
-                    // An optics lab: a low block with a tall mast and a rangefinder dish.
-                    Visuals.Shape(PrimitiveType.Cube, f, "Lab", new Vector3(0f, 1f, 0f), new Vector3(w, 2f, d), Steel);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Mast", new Vector3(0f, 3.5f, 0f), new Vector3(0.25f, 1.6f, 0.25f), DarkSteel);
-                    Visuals.Shape(PrimitiveType.Cylinder, f, "Dish", new Vector3(0f, 5.2f, -0.2f), new Vector3(1.6f, 0.08f, 1.6f), team)
-                        .transform.localRotation = Quaternion.Euler(60f, 0f, 0f);
-                    Visuals.Shape(PrimitiveType.Cube, f, "Stripe", new Vector3(0f, 2.05f, 0f), new Vector3(w * 0.9f, 0.1f, d * 0.25f), team * 0.8f);
-                    lightHeight = 2.4f;
+                case "concussive_lab":
+                    concussiveLab = ConcussiveLabModel.Build(f, w, d, team);
+                    lampPos = concussiveLab.LampPos;
+                    break;
+                case "resistances_lab":
+                    resistancesLab = ResistancesLabModel.Build(f, w, d, team);
+                    lampPos = resistancesLab.LampPos;
                     break;
                 case "gatling_tower":
                     // Fortified scrap-metal tower; the turret pivot stays at 3.1 m (EffectsView's shot height).
@@ -180,8 +177,7 @@ namespace Wasteland
             {
                 if (!Building.IsComplete) return Status.Building;
                 var net = world.NetworkOf(Building);
-                bool needsDepository = Building.Type.Trains.Count > 0 || Building.Type.Produces != null ||
-                                       Building.Type.UpgradeDamage > Fix.Zero || Building.Type.UpgradeRange > Fix.Zero;
+                bool needsDepository = Building.Type.Trains.Count > 0 || Building.Type.Produces != null;
                 if (needsDepository && (net == null || net.Depositories.Count == 0)) return Status.NoDepository;
                 if (Building.Type.PowerDemand <= 0 && Building.Type.DropOff.Count == 0) return Status.Powered;
                 Fix ratio = net != null ? net.PowerRatio : Fix.Zero;
@@ -229,6 +225,9 @@ namespace Wasteland
             if (mechanicDepot != null) mechanicDepot.Tick(Time.deltaTime);
             if (nitrousPlant != null) nitrousPlant.Tick(Time.deltaTime);
             if (runGunLab != null) runGunLab.Tick(Time.deltaTime);
+            if (ballisticsLab != null) ballisticsLab.Tick(Time.deltaTime);
+            if (concussiveLab != null) concussiveLab.Tick(Time.deltaTime);
+            if (resistancesLab != null) resistancesLab.Tick(Time.deltaTime);
             if (repairBay != null) repairBay.Tick(Time.deltaTime, Building.TargetId != 0);
             if (armored != null) armored.Tick(Time.deltaTime, Building.Queue.Count > 0 && Building.HeadPaid);
             if (refinery != null)

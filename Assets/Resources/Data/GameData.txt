@@ -302,12 +302,54 @@ armor          = 1
 armor_class    = vehicle
 vision         = 16
 
+[unit flame_car]
+name           = Flame car
+speed          = 7
+radius         = 0.8
+acquire_range  = 11
+cost           = 75 scrap, 35 gas
+train_time     = 22
+hp             = 260
+armor          = 2
+armor_class    = vehicle
+vision         = 18
+weapon_type    = fire
+projectile     = flame
+weapon_damage  = 9
+weapon_range   = 5.5               # a little longer than the flame bike's
+weapon_cooldown = 0.3
+turret         = yes
+bonus_vs       = light 1.5, vehicle 1, heavy 0.6, building 1.1, air 0.2
+
+[unit flame_tank]
+name           = Flame tank
+speed          = 4
+radius         = 0.95
+acquire_range  = 12
+cost           = 110 scrap, 60 gas
+train_time     = 30
+hp             = 650
+armor          = 3
+armor_class    = heavy
+resist         = kinetic 0.33, fire 0.5
+vision         = 18
+weapon_type    = fire
+projectile     = flame
+weapon_damage  = 16
+weapon_range   = 7                 # longest flame: a projector
+weapon_cooldown = 0.35
+turret         = yes
+bonus_vs       = light 1.5, vehicle 1.2, heavy 0.8, building 1.4, air 0.2
+
 # ----------------------------------------------------------------------------
 #  Upgrades: carried by each unit once it has received them. A finished building that grants one
 #  (grants = ...) puts it on its network; units trained on that network come out with every upgrade
 #  the network has, and units built earlier pick them up at a Command HQ or Repair Bay on it.
 #  A unit keeps its upgrades even if the building is lost.
 #  speed: multiplies movement speed. fire_while_moving: shoots what's in range while driving.
+#  stackable = yes: every granting building on the network adds a level (two labs = +2).
+#  applies_to: the weapon type whose damage/range it raises (kinetic, explosive...; default all).
+#  damage: +fraction of weapon damage per level. range: + world units per level. resist: less damage taken per level.
 # ----------------------------------------------------------------------------
 
 [upgrade nitrous]
@@ -320,6 +362,28 @@ name           = Run-and-gun
 description    = shoots what's in range while driving
 fire_while_moving = yes
 
+[upgrade ballistics]
+name           = Ballistics
+description    = bullet weapons: +15% damage and +1 tile range per level
+applies_to     = kinetic       # scout bikes, gun trucks, helicopters
+stackable      = yes           # each Ballistics lab on the network adds a level
+damage         = 0.15
+range          = 2
+
+[upgrade concussive]
+name           = Concussive
+description    = explosive weapons: +15% damage and +1 tile range per level
+applies_to     = explosive     # tanks
+stackable      = yes
+damage         = 0.15
+range          = 2
+
+[upgrade resistances]
+name           = Resistances
+description    = takes 8% less damage per level (up to 60%)
+stackable      = yes
+resist         = 0.08
+
 # ----------------------------------------------------------------------------
 #  Buildings
 #  size: footprint in tiles (width x height). build_time: seconds for one worker;
@@ -331,10 +395,8 @@ fire_while_moving = yes
 #  Unloading is slower when the Command HQ's network is short of power.
 #  built_on: must be placed exactly on that source. produces: per second, into the network.
 #  requires: a building of that type you must have finished before you can place this one.
-#  upgrade: while finished and powered, every unit you own gets it (scaled by power, and
-#  stacking with more of the same building):  damage 0.15 = +15% weapon damage,
-#  range 2 = +2 world units (1 tile) of weapon range. Upgrades only reach your units while the
-#  building is piped into a network with a Command HQ.
+#  grants: [upgrade]s this building puts on its network once finished (see the Upgrades section):
+#  units trained on the network get them; older units pick them up at a Command HQ or Repair bay.
 #  Defensive buildings: weapon_damage, weapon_range (from the centre), weapon_cooldown, weapon_type,
 #  bonus_vs, as for units. They need power and fire slower when short of it.
 #  Repair buildings: heal_rate (hp per second) to the most damaged of your units standing still
@@ -425,7 +487,7 @@ cost           = 150 scrap
 build_time     = 30
 power_supply   = 0
 power_demand   = 4
-trains         = scout_bike, flame_bike, gun_truck, mechanic
+trains         = scout_bike, flame_bike, gun_truck, flame_car, mechanic
 hp             = 800
 armor          = 3
 vision         = 16
@@ -440,38 +502,10 @@ build_time     = 40
 power_supply   = 0
 power_demand   = 6
 requires       = factory
-trains         = tank, helicopter
+trains         = tank, flame_tank, helicopter
 hp             = 1400
 armor          = 4
 vision         = 16
-
-[building damage_upgrade]
-name           = Damage upgrade
-category       = military
-size           = 3 x 3
-cost           = 50 scrap              # cheap: the point is holding the iron site
-build_time     = 30
-power_supply   = 0
-power_demand   = 3
-built_on       = iron_site
-upgrade        = damage 0.15
-hp             = 700
-armor          = 3
-vision         = 14
-
-[building range_upgrade]
-name           = Range upgrade
-category       = military
-size           = 3 x 3
-cost           = 50 scrap              # cheap: the point is holding the iron site
-build_time     = 30
-power_supply   = 0
-power_demand   = 3
-built_on       = iron_site
-upgrade        = range 4               # +2 tiles
-hp             = 700
-armor          = 3
-vision         = 14
 
 [building gatling_tower]
 name           = Gatling tower
@@ -490,6 +524,51 @@ weapon_range   = 14
 weapon_cooldown = 0.25         # 16 damage a second before armor
 bonus_vs       = light 1.25, heavy 0.75, building 0.25
 hotkey         = T
+
+[building ballistics_lab]
+name           = Ballistics lab          # on an iron site: bullet weapons +15% damage and +1 tile range per lab (stacks)
+category       = military
+size           = 3 x 3
+cost           = 75 scrap, 25 gas
+build_time     = 30
+power_supply   = 0
+power_demand   = 3
+built_on       = iron_site
+grants         = ballistics
+hp             = 700
+armor          = 3
+vision         = 14
+hotkey         = I
+
+[building concussive_lab]
+name           = Concussive lab          # on an iron site: explosive weapons +15% damage and +1 tile range per lab (stacks)
+category       = military
+size           = 3 x 3
+cost           = 75 scrap, 25 gas
+build_time     = 30
+power_supply   = 0
+power_demand   = 3
+built_on       = iron_site
+grants         = concussive
+hp             = 700
+armor          = 3
+vision         = 14
+hotkey         = K
+
+[building resistances_lab]
+name           = Resistances lab         # on an iron site: all units take 8% less damage per lab (stacks, up to 60%)
+category       = military
+size           = 3 x 3
+cost           = 100 scrap, 25 gas
+build_time     = 30
+power_supply   = 0
+power_demand   = 3
+built_on       = iron_site
+grants         = resistances
+hp             = 700
+armor          = 3
+vision         = 14
+hotkey         = V
 
 [building mechanic_depot]
 name           = Mechanic depot          # on an iron site: lets the Factory build Mechanics

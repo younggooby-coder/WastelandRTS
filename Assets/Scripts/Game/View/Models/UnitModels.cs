@@ -243,6 +243,14 @@ namespace Wasteland
         public static void Tank(Transform body, Color team)
         {
             const float S = 1.1f;   // the old model's scale
+            TankHull(body, team, true);
+            BuildCannonTurret(body, team, S);
+        }
+
+        /// <summary>The tank's armoured war-truck hull (scaled 1.1), up to and including the turret riser.</summary>
+        static Transform TankHull(Transform body, Color team, bool jerryCans)
+        {
+            const float S = 1.1f;
             var hull = Group(body, "Hull", Vector3.zero);
             hull.localScale = Vector3.one * S;
             for (int i = 0; i < 3; i++)
@@ -277,11 +285,16 @@ namespace Wasteland
             Box(hull, "Periscope", new Vector3(-0.3f, 1.62f, 0.45f), new Vector3(0.14f, 0.1f, 0.1f), Dark);
             // Rear deck: jerry cans and a spare wheel; the turret riser.
             Box(hull, "Rear deck", new Vector3(0f, 1.05f, -0.62f), new Vector3(1.3f, 0.18f, 1.1f), team * 0.8f);
-            for (int i = 0; i < 3; i++)
-                Box(hull, "Jerry can", new Vector3(-0.35f + i * 0.35f, 0.82f, -1.25f), new Vector3(0.22f, 0.3f, 0.12f), Jerry);
+            if (jerryCans)
+                for (int i = 0; i < 3; i++)
+                    Box(hull, "Jerry can", new Vector3(-0.35f + i * 0.35f, 0.82f, -1.25f), new Vector3(0.22f, 0.3f, 0.12f), Jerry);
             Cyl(hull, "Turret ring", new Vector3(0f, 1.18f, -0.55f), 1.0f, 0.12f, Metal);
             Cyl(hull, "Turret riser", new Vector3(0f, 1.3f, -0.55f), 0.8f, 0.24f, Metal * 0.8f);
+            return hull;
+        }
 
+        static void BuildCannonTurret(Transform body, Color team, float S)
+        {
             // Turret (direct child of the body so the view can turn it; positions scaled to match the hull).
             var turret = Group(body, "Turret", new Vector3(0f, 1.42f * S, -0.55f * S));
             var t = Group(turret, "Turret body", Vector3.zero);
@@ -377,6 +390,119 @@ namespace Wasteland
             Cyl(elbow, "Torch", new Vector3(0f, 0.5f, 0f), 0.07f, 0.14f, Metal);
             GlowPart(PrimitiveType.Sphere, elbow, "Torch tip", new Vector3(0f, 0.6f, 0f), Vector3.one * 0.11f, RepairGreen);
             Group(elbow, "Muzzle", new Vector3(0f, 0.62f, 0f));
+        }
+
+        // ---------------- Flame units ----------------
+
+        static readonly Color Napalm = new Color(0.78f, 0.32f, 0.1f);
+        static readonly Color Scorch = new Color(0.1f, 0.09f, 0.08f);
+        static readonly Color PilotFlame = new Color(1f, 0.6f, 0.15f);
+
+        /// <summary>
+        /// Flame tank: the tank's war-truck hull with scorched plating, two big hazard-banded napalm tanks across the
+        /// rear deck with hoses to the turret ring, and a squat turret ("Turret") carrying a stubby flame projector with a
+        /// wide nozzle, a heat shield and a pilot flame; "Muzzle" at the nozzle mouth.
+        /// </summary>
+        public static void FlameTank(Transform body, Color team)
+        {
+            const float S = 1.1f;
+            var hull = TankHull(body, team, false);
+            // Scorched plating on the hull sides and glacis.
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Box(hull, "Scorch", new Vector3(s * 0.66f, 0.8f, 0.6f), new Vector3(0.01f, 0.3f, 0.5f), Scorch);
+                Box(hull, "Scorch", new Vector3(s * 0.66f, 0.75f, -0.5f), new Vector3(0.01f, 0.22f, 0.35f), Scorch);
+            }
+            Box(hull, "Glacis scorch", new Vector3(0.2f, 0.86f, 1.26f), new Vector3(0.5f, 0.25f, 0.01f), Scorch, new Vector3(-30f, 0f, 0f));
+            // Napalm tanks across the back of the rear deck, with hoses to the turret ring.
+            for (int k = 0; k < 2; k++)
+            {
+                float x = k == 0 ? -0.32f : 0.32f;
+                Cyl(hull, "Napalm tank", new Vector3(x, 1.3f, -1.05f), 0.42f, 0.55f, Napalm, new Vector3(0f, 0f, 90f));
+                Cyl(hull, "Tank band", new Vector3(x - 0.12f, 1.3f, -1.05f), 0.44f, 0.06f, Hazard, new Vector3(0f, 0f, 90f));
+                Cyl(hull, "Tank band", new Vector3(x + 0.12f, 1.3f, -1.05f), 0.44f, 0.06f, Hazard, new Vector3(0f, 0f, 90f));
+                Cyl(hull, "Tank cap", new Vector3(x, 1.53f, -1.05f), 0.12f, 0.06f, Metal);
+                Strut(hull, "Hose", new Vector3(x, 1.3f, -0.84f), new Vector3(x * 0.6f, 1.2f, -0.6f), 0.06f, Rubber);
+            }
+            Box(hull, "Tank cradle", new Vector3(0f, 1.12f, -1.05f), new Vector3(1.2f, 0.06f, 0.5f), Dark);
+
+            // Squat flame turret.
+            var turret = Group(body, "Turret", new Vector3(0f, 1.42f * S, -0.55f * S));
+            var t = Group(turret, "Turret body", Vector3.zero);
+            t.localScale = Vector3.one * S;
+            Box(t, "Turret", new Vector3(0f, 0.17f, 0f), new Vector3(0.9f, 0.36f, 0.9f), team * 0.85f);
+            Box(t, "Turret cheek", new Vector3(0f, 0.17f, 0.45f), new Vector3(0.75f, 0.3f, 0.18f), team * 0.8f, new Vector3(-25f, 0f, 0f));
+            Box(t, "Turret stripe", new Vector3(0f, 0.36f, 0f), new Vector3(0.92f, 0.03f, 0.3f), Hazard * 0.85f);
+            Box(t, "Turret scorch", new Vector3(0.2f, 0.35f, 0.25f), new Vector3(0.3f, 0.02f, 0.3f), Scorch);
+            Cyl(t, "Hatch", new Vector3(-0.22f, 0.37f, -0.15f), 0.3f, 0.04f, Dark);
+            Box(t, "Heat shield", new Vector3(0f, 0.2f, 0.62f), new Vector3(0.6f, 0.42f, 0.06f), Metal * 0.8f, new Vector3(-10f, 0f, 0f));
+            Cyl(t, "Projector", new Vector3(0f, 0.18f, 0.9f), 0.3f, 0.6f, Metal, new Vector3(90f, 0f, 0f));
+            Cyl(t, "Projector band", new Vector3(0f, 0.18f, 0.8f), 0.34f, 0.06f, Dark, new Vector3(90f, 0f, 0f));
+            Cyl(t, "Nozzle", new Vector3(0f, 0.18f, 1.23f), 0.42f, 0.12f, Dark, new Vector3(90f, 0f, 0f));
+            Cyl(t, "Nozzle mouth", new Vector3(0f, 0.18f, 1.3f), 0.28f, 0.02f, Scorch, new Vector3(90f, 0f, 0f));
+            GlowPart(PrimitiveType.Sphere, t, "Pilot flame", new Vector3(0f, 0.06f, 1.32f), new Vector3(0.1f, 0.08f, 0.12f), PilotFlame);
+            Group(t, "Muzzle", new Vector3(0f, 0.18f, 1.33f));
+            Strut(t, "Feed line", new Vector3(0.3f, 0.1f, -0.3f), new Vector3(0.12f, 0.12f, 0.65f), 0.07f, Napalm * 0.8f);
+        }
+
+        /// <summary>
+        /// Flame car: a stripped armoured dune buggy with big wheels on exposed struts, a low team-colour tub, a roll
+        /// cage, a pintle flamethrower on a small turret ("Turret") behind the cab ("Muzzle" at the nozzle), twin
+        /// hazard-banded fuel tanks strapped on the back, exhaust stacks and scorch marks.
+        /// </summary>
+        public static void FlameCar(Transform body, Color team)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                float x = i % 2 == 0 ? -0.5f : 0.5f, z = i < 2 ? 0.62f : -0.6f;
+                Wheel(body, new Vector3(x, 0.32f, z), 0.64f, 0.2f, true);
+                Strut(body, "Strut", new Vector3(x * 0.55f, 0.55f, z * 0.8f), new Vector3(x * 0.95f, 0.33f, z), 0.06f, Metal);
+                Box(body, "Coil", new Vector3(x * 0.72f, 0.52f, z * 0.9f), new Vector3(0.08f, 0.2f, 0.08f), Hazard * 0.85f);
+            }
+            // Low tub with a sloped nose and side armour.
+            Box(body, "Tub", new Vector3(0f, 0.5f, 0f), new Vector3(0.78f, 0.3f, 1.6f), team);
+            Box(body, "Belly", new Vector3(0f, 0.34f, 0f), new Vector3(0.7f, 0.06f, 1.5f), Dark);
+            Box(body, "Nose", new Vector3(0f, 0.55f, 0.88f), new Vector3(0.74f, 0.08f, 0.45f), team * 0.9f, new Vector3(-18f, 0f, 0f));
+            Box(body, "Grille", new Vector3(0f, 0.46f, 1.07f), new Vector3(0.5f, 0.12f, 0.03f), Dark);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Box(body, "Side plate", new Vector3(s * 0.4f, 0.58f, 0.05f), new Vector3(0.03f, 0.24f, 1.0f), Metal * 0.85f);
+                Box(body, "Scorch", new Vector3(s * 0.415f, 0.6f, 0.2f), new Vector3(0.01f, 0.18f, 0.35f), Scorch);
+                Box(body, "Headlight", new Vector3(s * 0.25f, 0.62f, 1.05f), new Vector3(0.12f, 0.07f, 0.03f), Headlamp);
+                Cyl(body, "Exhaust stack", new Vector3(s * 0.3f, 0.95f, -0.55f), 0.08f, 0.6f, Metal * 0.8f);
+            }
+            Box(body, "Push bar", new Vector3(0f, 0.38f, 1.12f), new Vector3(0.86f, 0.08f, 0.06f), Metal);
+            // Seats and driver's wheel.
+            Box(body, "Seat", new Vector3(0f, 0.72f, 0.12f), new Vector3(0.36f, 0.1f, 0.36f), Dark);
+            Box(body, "Seat back", new Vector3(0f, 0.9f, -0.04f), new Vector3(0.36f, 0.3f, 0.06f), Dark);
+            Cyl(body, "Steering wheel", new Vector3(0f, 0.92f, 0.45f), 0.22f, 0.03f, Dark, new Vector3(60f, 0f, 0f));
+            // Roll cage.
+            Vector3[] posts = { new Vector3(-0.36f, 0.65f, 0.55f), new Vector3(0.36f, 0.65f, 0.55f), new Vector3(-0.36f, 0.65f, -0.3f), new Vector3(0.36f, 0.65f, -0.3f) };
+            float cageY = 1.25f;
+            for (int i = 0; i < 4; i++)
+                Strut(body, "Cage post", posts[i], new Vector3(posts[i].x * 0.92f, cageY, posts[i].z * (i < 2 ? 0.8f : 1f)), 0.05f, Dark);
+            for (int s = -1; s <= 1; s += 2)
+                Strut(body, "Cage rail", new Vector3(s * 0.33f, cageY, 0.44f), new Vector3(s * 0.33f, cageY, -0.3f), 0.05f, Dark);
+            Strut(body, "Cage rail", new Vector3(-0.33f, cageY, 0.44f), new Vector3(0.33f, cageY, 0.44f), 0.05f, Dark);
+            Strut(body, "Cage brace", new Vector3(-0.33f, cageY, -0.3f), new Vector3(0.33f, 0.7f, -0.3f), 0.04f, Dark);
+            // Twin fuel tanks strapped on the back.
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Cyl(body, "Fuel tank", new Vector3(s * 0.2f, 0.82f, -0.78f), 0.3f, 0.5f, Napalm, new Vector3(90f, 0f, 0f));
+                Cyl(body, "Tank band", new Vector3(s * 0.2f, 0.82f, -0.7f), 0.32f, 0.05f, Hazard, new Vector3(90f, 0f, 0f));
+            }
+            Box(body, "Tank strap", new Vector3(0f, 0.82f, -0.86f), new Vector3(0.66f, 0.05f, 0.05f), Dark);
+            // Pintle flamethrower on a small turret behind the cab.
+            Cyl(body, "Turret ring", new Vector3(0f, 0.68f, -0.4f), 0.36f, 0.06f, Metal);
+            var turret = Group(body, "Turret", new Vector3(0f, 0.7f, -0.4f));
+            Cyl(turret, "Pintle", new Vector3(0f, 0.35f, 0f), 0.09f, 0.7f, Metal);
+            Box(turret, "Gun shield", new Vector3(0f, 0.78f, 0.16f), new Vector3(0.34f, 0.22f, 0.03f), Metal * 0.85f);
+            Box(turret, "Receiver", new Vector3(0f, 0.75f, 0.0f), new Vector3(0.12f, 0.12f, 0.32f), Dark);
+            Cyl(turret, "Flamer barrel", new Vector3(0f, 0.75f, 0.42f), 0.1f, 0.6f, Metal, new Vector3(90f, 0f, 0f));
+            Cyl(turret, "Flamer nozzle", new Vector3(0f, 0.75f, 0.74f), 0.17f, 0.08f, Dark, new Vector3(90f, 0f, 0f));
+            GlowPart(PrimitiveType.Sphere, turret, "Pilot flame", new Vector3(0f, 0.69f, 0.78f), new Vector3(0.07f, 0.06f, 0.09f), PilotFlame);
+            Group(turret, "Muzzle", new Vector3(0f, 0.75f, 0.79f));
+            Strut(turret, "Feed hose", new Vector3(0f, 0.7f, -0.12f), new Vector3(0f, 0.15f, -0.3f), 0.05f, Napalm * 0.8f);
         }
     }
 }
