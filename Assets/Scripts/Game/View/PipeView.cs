@@ -28,13 +28,19 @@ namespace Wasteland
             if (root != null) Object.Destroy(root.gameObject);
         }
 
-        int drawnFor = -1, exploredCheck;
+        int drawnFor = -1, exploredCheck, shapeVersion = -1;
+
+        /// <summary>A point on the ground (raised on mesas, ramps and steep roads).</summary>
+        static Vector3 Ground(float x, float z) => new Vector3(x, TerrainShape.HeightAt(x, z), z);
 
         public void Sync(SimWorld world, int localPlayer)
         {
             // Enemy pipes show on explored ground; re-check that now and then as the map is explored.
             bool exploreTick = world.Setup.Scenario == Scenario.Sandbox && ++exploredCheck % 60 == 0;
-            if (world.PipeVersion == pipeVersion && world.NetworkVersion == networkVersion && localPlayer == drawnFor && !exploreTick) return;
+            TerrainShape.Ensure(world.Map);
+            if (world.PipeVersion == pipeVersion && world.NetworkVersion == networkVersion && localPlayer == drawnFor && !exploreTick &&
+                TerrainShape.Version == shapeVersion) return;
+            shapeVersion = TerrainShape.Version;
             pipeVersion = world.PipeVersion;
             networkVersion = world.NetworkVersion;
             drawnFor = localPlayer;
@@ -53,7 +59,7 @@ namespace Wasteland
                     if (owner < 0) continue;
                     if (owner != localPlayer && world.Setup.Scenario == Scenario.Sandbox && !world.IsExplored(localPlayer, x, y)) continue;
                     if (world.BuildingIdAt(x, y) != 0) continue; // the pipe under a standing building is hidden by it
-                    var center = new Vector3((x + 0.5f) * tile, 0f, (y + 0.5f) * tile);
+                    var center = Ground((x + 0.5f) * tile, (y + 0.5f) * tile);
 
                     if (!world.PipeDoneAt(x, y))
                     {
@@ -63,6 +69,10 @@ namespace Wasteland
 
                     DrawPipeTile(center, tile, Joins(world, owner, x + 1, y), Joins(world, owner, x, y + 1),
                                  IsOwnBuilding(world, owner, x - 1, y), IsOwnBuilding(world, owner, x, y - 1));
+                    // Laid diagonally: a run to the corner-neighbour (drawn from the west tile of each pair, so once).
+                    int pd = world.DiagLinksAt(LineKind.Pipe, x, y);
+                    if ((pd & SimWorld.DiagBit(1, 1)) != 0 && world.PipeDoneAt(x + 1, y + 1)) Run(center, new Vector3(1f, 0f, 1f), tile);
+                    if ((pd & SimWorld.DiagBit(1, -1)) != 0 && world.PipeDoneAt(x + 1, y - 1)) Run(center, new Vector3(1f, 0f, -1f), tile);
                 }
             }
         }
@@ -75,23 +85,37 @@ namespace Wasteland
         /// </summary>
         void DrawPipeTile(Vector3 center, float tile, bool east, bool north, bool westBuilding, bool southBuilding)
         {
-            Add(Visuals.Shape(PrimitiveType.Cube, root, "Cover plate", center + Vector3.up * 0.03f, new Vector3(0.95f, 0.06f, 0.95f), Steel));
-            Add(Visuals.Shape(PrimitiveType.Cube, root, "Stripe", center + Vector3.up * 0.065f, new Vector3(0.97f, 0.02f, 0.2f), NeutralStripe));
-            Add(Visuals.Shape(PrimitiveType.Cylinder, root, "Hatch", center + Vector3.up * 0.075f, new Vector3(0.38f, 0.012f, 0.38f), Dark));
+            // On a slope (a steep road, a ramp) the plate tilts with the ground and the runs climb to the next tile.
+            var normal = TerrainShape.NormalAt(center.x, center.z);
+            var tilt = Quaternion.FromToRotation(Vector3.up, normal);
+            Plate("Cover plate", center + normal * 0.03f, new Vector3(0.95f, 0.06f, 0.95f), Steel, tilt, PrimitiveType.Cube);
+            Plate("Stripe", center + normal * 0.065f, new Vector3(0.97f, 0.02f, 0.2f), NeutralStripe, tilt, PrimitiveType.Cube);
+            Plate("Hatch", center + normal * 0.075f, new Vector3(0.38f, 0.012f, 0.38f), Dark, tilt, PrimitiveType.Cylinder);
             if (east) Run(center, new Vector3(1f, 0f, 0f), tile);
             if (north) Run(center, new Vector3(0f, 0f, 1f), tile);
             if (westBuilding) Run(center, new Vector3(-1f, 0f, 0f), tile);
             if (southBuilding) Run(center, new Vector3(0f, 0f, -1f), tile);
         }
 
-        /// <summary>A sunken pipe from a tile centre to the next one (only its top 0.18 shows), flanged at the tile edge.</summary>
+        void Plate(string name, Vector3 at, Vector3 size, Color color, Quaternion tilt, PrimitiveType shape)
+        {
+            var go = Visuals.Shape(shape, root, name, at, size, color);
+            if (tilt != Quaternion.identity) go.transform.rotation = tilt;
+            Add(go);
+        }
+
+        /// <summary>A sunken pipe from a tile centre to the next one (only its top 0.18 shows), flanged at the tile edge.
+        /// It follows the ground: up a slope it climbs from one tile's height to the next.</summary>
         void Run(Vector3 center, Vector3 dir, float tile)
         {
-            var rot = dir.x != 0f ? Quaternion.Euler(0f, 0f, 90f) : Quaternion.Euler(90f, 0f, 0f);
-            var seg = Visuals.Shape(PrimitiveType.Cylinder, root, "Pipe", center + dir * (tile / 2f) + Vector3.up * -0.02f, new Vector3(0.4f, tile / 2f, 0.4f), Steel * 0.92f);
+            var next = Ground(center.x + dir.x * tile, center.z + dir.z * tile);
+            var along = next - center;
+            var mid = center + along * 0.5f;
+            var rot = Quaternion.FromToRotation(Vector3.up, along.normalized);
+            var seg = Visuals.Shape(PrimitiveType.Cylinder, root, "Pipe", mid + Vector3.up * -0.02f, new Vector3(0.4f, along.magnitude / 2f, 0.4f), Steel * 0.92f);
             seg.transform.rotation = rot;
             Add(seg);
-            var flange = Visuals.Shape(PrimitiveType.Cylinder, root, "Flange", center + dir * (tile / 2f) + Vector3.up * -0.01f, new Vector3(0.5f, 0.06f, 0.5f), Dark);
+            var flange = Visuals.Shape(PrimitiveType.Cylinder, root, "Flange", mid + Vector3.up * -0.01f, new Vector3(0.5f, 0.06f, 0.5f), Dark);
             flange.transform.rotation = rot;
             Add(flange);
         }
@@ -109,7 +133,7 @@ namespace Wasteland
         void DrawRoadAndWall(SimWorld world, int localPlayer, int x, int y, float tile)
         {
             bool fog = world.Setup.Scenario == Scenario.Sandbox;
-            var center = new Vector3((x + 0.5f) * tile, 0f, (y + 0.5f) * tile);
+            var center = Ground((x + 0.5f) * tile, (y + 0.5f) * tile);
 
             int roadOwner = world.RoadOwnerAt(x, y);
             if (roadOwner >= 0 && (roadOwner == localPlayer || !fog || world.IsExplored(localPlayer, x, y)))
@@ -131,10 +155,31 @@ namespace Wasteland
                              | (world.RoadDoneAt(x - 1, y) ? RoadMeshes.W : 0) | (world.RoadDoneAt(x, y - 1) ? RoadMeshes.S : 0);
                     int variant = RoadMeshes.VariantOf(x, y);
                     float yaw = RoadMeshes.RotationOf(x, y);
-                    Add(RoadMeshes.MeshObject(root, "Road", RoadMeshes.Base(mask, variant, tile), Visuals.MakeMaterial(RoadMeshes.Dirt), center, 0f));
-                    Add(RoadMeshes.MeshObject(root, "Ruts", RoadMeshes.Ruts(mask, variant, tile), Visuals.MakeMaterial(RoadMeshes.Rut), center, 0f));
-                    Add(RoadMeshes.MeshObject(root, "Pebbles", RoadMeshes.Pebbles(variant, 0, tile), Visuals.MakeMaterial(RoadMeshes.PebbleGrey), center, yaw));
-                    Add(RoadMeshes.MeshObject(root, "Pebbles", RoadMeshes.Pebbles(variant, 1, tile), Visuals.MakeMaterial(RoadMeshes.PebbleBrown), center, yaw + 90f));
+                    // On a slope (ramps, steep roads up cliffs) the road tilts with the ground and stretches to cover it.
+                    var normal = TerrainShape.NormalAt(center.x, center.z);
+                    var tilt = Quaternion.FromToRotation(Vector3.up, normal);
+                    float stretch = Mathf.Min(2f, 1f / Mathf.Max(0.5f, normal.y));
+                    var at = center + normal * 0.03f;
+                    var parts = new[]
+                    {
+                        RoadMeshes.MeshObject(root, "Road", RoadMeshes.Base(mask, variant, tile), Visuals.MakeMaterial(RoadMeshes.Dirt), at, 0f),
+                        RoadMeshes.MeshObject(root, "Ruts", RoadMeshes.Ruts(mask, variant, tile), Visuals.MakeMaterial(RoadMeshes.Rut), at, 0f),
+                        RoadMeshes.MeshObject(root, "Pebbles", RoadMeshes.Pebbles(variant, 0, tile), Visuals.MakeMaterial(RoadMeshes.PebbleGrey), at, yaw),
+                        RoadMeshes.MeshObject(root, "Pebbles", RoadMeshes.Pebbles(variant, 1, tile), Visuals.MakeMaterial(RoadMeshes.PebbleBrown), at, yaw + 90f)
+                    };
+                    // Laid diagonally: a strip of packed dirt to the corner-neighbour, ruts along it (from the west tile of each pair).
+                    int rd = world.DiagLinksAt(LineKind.Road, x, y);
+                    for (int sy = -1; sy <= 1; sy += 2)
+                        if ((rd & SimWorld.DiagBit(1, sy)) != 0 && world.RoadDoneAt(x + 1, y + sy)) DiagonalRoad(center, sy, tile);
+                    foreach (var part in parts)
+                    {
+                        if (normal.y < 0.999f)
+                        {
+                            part.transform.localRotation = tilt * part.transform.localRotation;
+                            part.transform.localScale = new Vector3(stretch, 1f, stretch);
+                        }
+                        Add(part);
+                    }
                 }
             }
 
@@ -155,8 +200,38 @@ namespace Wasteland
                         Add(Visuals.Shape(PrimitiveType.Cube, root, "Wall", center + new Vector3(tile / 2f, 0.85f, 0f), new Vector3(tile * 0.4f, 1.7f, tile * 0.6f), Concrete));
                     if (world.WallDoneAt(x, y + 1))
                         Add(Visuals.Shape(PrimitiveType.Cube, root, "Wall", center + new Vector3(0f, 0.85f, tile / 2f), new Vector3(tile * 0.6f, 1.7f, tile * 0.4f), Concrete));
+                    // Laid diagonally: a wall section along the diagonal to the corner-neighbour (from the west tile of each pair).
+                    int wd = world.DiagLinksAt(LineKind.Wall, x, y);
+                    for (int sy = -1; sy <= 1; sy += 2)
+                        if ((wd & SimWorld.DiagBit(1, sy)) != 0 && world.WallDoneAt(x + 1, y + sy)) DiagonalWall(center, sy, tile);
                 }
             }
+        }
+
+        /// <summary>A wall section from this tile's centre to the corner-neighbour's (east, then north or south):
+        /// the same concrete and cap as a straight wall, turned 45 degrees, with a buttress block at the shared corner.</summary>
+        void DiagonalWall(Vector3 center, int sy, float tile)
+        {
+            var next = Ground(center.x + tile, center.z + sy * tile);
+            var mid = (center + next) * 0.5f;
+            float len = new Vector2(tile, tile).magnitude;
+            var yaw = Quaternion.Euler(0f, sy > 0 ? 45f : 135f, 0f);
+            Plate("Wall", mid + Vector3.up * 0.85f, new Vector3(tile * 0.6f, 1.7f, len), Concrete, yaw, PrimitiveType.Cube);
+            Plate("Wall cap", mid + Vector3.up * 1.79f, new Vector3(tile * 0.7f, 0.12f, len * 0.92f), ConcreteDark, yaw, PrimitiveType.Cube);
+            Plate("Buttress", mid + Vector3.up * 0.55f, new Vector3(tile * 0.5f, 1.1f, tile * 0.5f), ConcreteDark, Quaternion.Euler(0f, 45f, 0f), PrimitiveType.Cube);
+        }
+
+        /// <summary>A road strip from this tile's centre to the corner-neighbour's: the same packed dirt, with two ruts.</summary>
+        void DiagonalRoad(Vector3 center, int sy, float tile)
+        {
+            var next = Ground(center.x + tile, center.z + sy * tile);
+            var mid = (center + next) * 0.5f;
+            float len = new Vector2(tile, tile).magnitude + tile * 0.3f;
+            var yaw = Quaternion.Euler(0f, sy > 0 ? 45f : 135f, 0f);
+            Plate("Road", mid + Vector3.up * 0.025f, new Vector3(tile * 0.78f, 0.03f, len), RoadMeshes.Dirt, yaw, PrimitiveType.Cube);
+            var side = yaw * Vector3.right * tile * 0.17f;
+            Plate("Rut", mid + side + Vector3.up * 0.042f, new Vector3(tile * 0.09f, 0.012f, len * 0.95f), RoadMeshes.Rut, yaw, PrimitiveType.Cube);
+            Plate("Rut", mid - side + Vector3.up * 0.042f, new Vector3(tile * 0.09f, 0.012f, len * 0.95f), RoadMeshes.Rut, yaw, PrimitiveType.Cube);
         }
 
         static readonly Color NeutralStripe = new Color(0.78f, 0.7f, 0.45f);

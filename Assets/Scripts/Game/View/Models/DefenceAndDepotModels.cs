@@ -117,7 +117,7 @@ namespace Wasteland
     }
 
     /// <summary>
-    /// Mechanic depot (sized from the footprint; sits on an iron site): an open-front service shed with a sloped roof,
+    /// Mechanic depot (sized from the footprint; sits on a sulfur site): an open-front service shed with a sloped roof,
     /// a vehicle lift with a service truck on it, an engine hoist, tyre racks, a workbench and gas bottles, and a big
     /// wrench sign on the roof. Welding sparks flicker inside while it's complete.
     /// </summary>

@@ -57,9 +57,12 @@ namespace Wasteland.Sim
 
         /// <summary>Group of the last order this unit finished; arriving groupmates stop when they bump into it.</summary>
         public int LastGroupId;
+        public int TrainedAt;           // the building that trained it (0 = spawned some other way); for the interface, not hashed
 
         /// <summary>Set during separation when this unit touched a groupmate that has already arrived.</summary>
         public bool TouchedArrivedGroupmate;
+        public int SlideSide;           // blocked by something it can't push: which way it's going round (+1 right, -1 left, 0 not blocked)
+        public bool SlideBlocked;       // was blocked this tick (keeps SlideSide while it stays blocked)
 
         /// <summary>Ticks in a row this unit has barely moved while trying to.</summary>
         public int StuckTicks;
@@ -72,6 +75,8 @@ namespace Wasteland.Sim
         // ---- Combat ----
         public Fix Hp;
         public Fix Cooldown;            // seconds until it can fire again
+        public Fix AimTime;             // seconds it has stood still (it can only shoot once this reaches the aim time)
+        public FixVec2 AimFrom;         // where it was standing when that count started
         public int TargetId;            // what it's shooting at or chasing (0 = nothing)
         public bool Chasing;            // moving toward its target this tick
         public bool HasGuard;           // idle units remember where they stood, and walk back after a chase
@@ -90,7 +95,7 @@ namespace Wasteland.Sim
 
         public UnitOrder CurrentOrder => Orders.Count > 0 ? Orders[0] : null;
         public bool HasOrders => Orders.Count > 0;
-        public bool IsMoving => (Orders.Count > 0 && !Engaged && !Working) || Chasing;
+        public bool IsMoving => (Orders.Count > 0 && (!Engaged || Orders[0].Type == OrderType.Move) && !Working) || Chasing; // run-and-gun: fights on the move
         public bool IsAlive => Hp > Fix.Zero;
         public bool IsWorker => Type.IsWorker;
     }
@@ -123,6 +128,8 @@ namespace Wasteland.Sim
         public bool HasRally;
         public FixVec2 Rally;
         public int RallyNodeId;                // rally on a resource node: new workers start gathering there
+        public ResearchType Researching;       // the research under way here (paid for), or null
+        public Fix ResearchProgress;           // seconds of it done
 
         public SimBuilding(int id, int owner, BuildingArchetype type, int x, int y)
         {
@@ -190,6 +197,7 @@ namespace Wasteland.Sim
         public int BuildingsCompleted;
         public bool CheatInstantBuild;    // debug (offline only): buildings and lines finish the moment they're placed
         public bool CheatFree;            // debug (offline only): nothing costs anything
+        public bool[] Researched = new bool[0]; // per ResearchType.Index: finished
 
         public PlayerState(int index, int resourceCount)
         {
@@ -210,8 +218,12 @@ namespace Wasteland.Sim
         public readonly List<SimBuilding> Buildings = new List<SimBuilding>();     // id order
         public readonly List<SimBuilding> Depositories = new List<SimBuilding>();  // id order
         public int Supply, Demand;
-        public int[] UpgradeLevels;     // per UpgradeType.Index: finished granting buildings on this network (1 at most
-                                        // for upgrades that don't stack); null = none
+        public int[] UpgradeLevels;     // per UpgradeType.Index: finished granting buildings on this network and on allied
+                                        // networks piped to it (1 at most for upgrades that don't stack); null = none
+        public int[] OwnUpgradeLevels;  // the same, counting only this network's own buildings
+        public readonly List<PowerNetwork> Allies = new List<PowerNetwork>(); // teammates' networks whose pipes touch this
+                                        // one (directly or through others), id order. They share upgrades; resources
+                                        // can be sent between them. Power and stores stay separate.
 
         public PowerNetwork(int id, int owner) { Id = id; Owner = owner; }
 

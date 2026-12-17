@@ -112,6 +112,14 @@ namespace Wasteland.Sim
             sb.AppendLine("data " + DataHash.ToString("X16", inv));
             sb.AppendLine("scenario " + ((int)Setup.Scenario).ToString(inv));
             sb.AppendLine("maptype " + ((int)Setup.MapType).ToString(inv));
+            if (Setup.Players > 2) sb.AppendLine("players " + Setup.Players.ToString(inv));
+            if (Setup.Teams != null)
+            {
+                var t = new System.Text.StringBuilder("teams");
+                foreach (int team in Setup.Teams) t.Append(' ').Append(team.ToString(inv));
+                sb.AppendLine(t.ToString());
+            }
+            if (Setup.SharedVision) sb.AppendLine("sharedvision 1");
             sb.AppendLine("ticks " + EndTick.ToString(inv));
             foreach (var kv in Checkpoints) sb.AppendLine("hash " + kv.Key.ToString(inv) + " " + kv.Value.ToString("X16", inv));
             foreach (var c in Commands) sb.AppendLine("cmd " + c.Serialize());
@@ -147,6 +155,12 @@ namespace Wasteland.Sim
                     case "data": replay.DataHash = ulong.Parse(parts[0], NumberStyles.HexNumber, inv); break;
                     case "scenario": replay.Setup.Scenario = (Scenario)int.Parse(parts[0], inv); break;
                     case "maptype": replay.Setup.MapType = MapTypes.Parse(int.Parse(parts[0], inv)); break;
+                    case "players": replay.Setup.Players = int.Parse(parts[0], inv); break;
+                    case "teams":
+                        replay.Setup.Teams = new int[parts.Length];
+                        for (int i = 0; i < parts.Length; i++) replay.Setup.Teams[i] = int.Parse(parts[i], inv);
+                        break;
+                    case "sharedvision": replay.Setup.SharedVision = parts[0] == "1"; break;
                     case "ticks": replay.EndTick = int.Parse(parts[0], inv); break;
                     case "hash":
                         replay.Checkpoints[int.Parse(parts[0], inv)] = ulong.Parse(parts[1], NumberStyles.HexNumber, inv);

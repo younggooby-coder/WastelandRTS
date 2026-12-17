@@ -22,7 +22,10 @@ namespace Wasteland.Sim
         HoldPosition = 13,  // units stop and stay put: they shoot what comes into weapon range but never chase
         Repair = 14,        // workers repair one of your finished buildings (TargetId), paying scrap as they go
         CancelBuild = 15,   // cancel your unfinished building (TargetId): the network's share is refunded, dumped scrap drops on the ground
-        Cheat = 16          // debug switches for the issuing player: Param bit 0 = instant build, bit 1 = everything free (offline only)
+        Cheat = 16,         // debug switches for the issuing player: Param bit 0 = instant build, bit 1 = everything free (offline only)
+        SendResources = 17, // from your network holding building TargetId to teammate TileX's linked network: TileY of resource Param
+        Research = 18,      // building TargetId starts research Param - 1 (paid now); Param 0 cancels what it's researching (refunded)
+        Resign = 19         // the player gives up: every unit of theirs dies, their buildings stay (inert), they're out of the match
     }
 
     /// <summary>
@@ -46,7 +49,8 @@ namespace Wasteland.Sim
         /// <summary>Commands addressed to a building rather than to units (allowed with no units selected).</summary>
         /// <summary>Commands that name no units (they act on a building or the player): they mustn't be dropped as empty.</summary>
         public bool IsBuildingCommand => Type == CommandType.Train || Type == CommandType.CancelTrain || Type == CommandType.SetRally ||
-                                         Type == CommandType.CancelBuild || Type == CommandType.Cheat;
+                                         Type == CommandType.CancelBuild || Type == CommandType.Cheat || Type == CommandType.SendResources ||
+                                         Type == CommandType.Research || Type == CommandType.Resign;
 
         public static SimCommand Move(int player, IEnumerable<int> unitIds, FixVec2 target, bool queued = false) =>
             new SimCommand { Player = player, Type = CommandType.Move, Target = target, Queued = queued, UnitIds = ToSortedArray(unitIds) };
@@ -77,9 +81,11 @@ namespace Wasteland.Sim
             new SimCommand { Player = player, Type = CommandType.ReturnCargo, TargetId = depositoryId, Queued = queued, UnitIds = ToSortedArray(workerIds) };
 
         /// <summary>Workers lay a road or wall (or pipe) along the same L-shaped line a pipe takes.</summary>
-        public static SimCommand BuildLine(int player, IEnumerable<int> workerIds, LineKind kind, int x1, int y1, int x2, int y2, bool verticalFirst, bool queued = false) =>
+        /// diagonal: the line may run at 45 degrees (straight leg then diagonal leg; verticalFirst then means diagonal leg first).
+        public static SimCommand BuildLine(int player, IEnumerable<int> workerIds, LineKind kind, int x1, int y1, int x2, int y2, bool verticalFirst, bool queued = false,
+                                           bool diagonal = false, bool routed = false) =>
             new SimCommand { Player = player, Type = CommandType.BuildPipe, TileX = x1, TileY = y1, TileX2 = x2, TileY2 = y2,
-                             Param = (verticalFirst ? 1 : 0) | ((int)kind << 1), Queued = queued, UnitIds = ToSortedArray(workerIds) };
+                             Param = (verticalFirst ? 1 : 0) | ((int)kind << 1) | (diagonal ? 8 : 0) | (routed ? 16 : 0), Queued = queued, UnitIds = ToSortedArray(workerIds) };
 
         public static SimCommand BuildPipe(int player, IEnumerable<int> workerIds, int x1, int y1, int x2, int y2, bool verticalFirst, bool queued = false) =>
             new SimCommand { Player = player, Type = CommandType.BuildPipe, TileX = x1, TileY = y1, TileX2 = x2, TileY2 = y2, Param = verticalFirst ? 1 : 0, Queued = queued, UnitIds = ToSortedArray(workerIds) };
@@ -96,6 +102,17 @@ namespace Wasteland.Sim
 
         public static SimCommand Cheat(int player, bool instantBuild, bool free) =>
             new SimCommand { Player = player, Type = CommandType.Cheat, Param = (instantBuild ? 1 : 0) | (free ? 2 : 0) };
+
+        /// <summary>Send a teammate resources from the network holding one of your buildings to their network piped to it.</summary>
+        public static SimCommand SendResources(int player, int fromBuildingId, int toPlayer, int resource, int amount) =>
+            new SimCommand { Player = player, Type = CommandType.SendResources, TargetId = fromBuildingId, TileX = toPlayer, Param = resource, TileY = amount };
+
+        /// <summary>The player resigns (also sent by the host for a player who drops out of an online match).</summary>
+        public static SimCommand Resign(int player) => new SimCommand { Player = player, Type = CommandType.Resign };
+
+        /// <summary>Start a research at a building (research null: cancel the one under way there).</summary>
+        public static SimCommand Research(int player, int buildingId, ResearchType research) =>
+            new SimCommand { Player = player, Type = CommandType.Research, TargetId = buildingId, Param = research != null ? research.Index + 1 : 0 };
 
         public static SimCommand CancelBuild(int player, int buildingId) =>
             new SimCommand { Player = player, Type = CommandType.CancelBuild, TargetId = buildingId };

@@ -14,11 +14,15 @@ namespace Wasteland
         public Vector3 LampPos;
         Transform beam, crank, beamTail, crankPin, headTip, wellTop, pitman, rod, flame;
         float phase, speed, flicker;
+        bool imported;                 // the Blender model: pitman and rod are unit-length bars stretched by Span
+        float barScale = 1f;           // the Blender model's scale (its unit bars are this long in the world)
+        Vector3 flameBase = Vector3.one;
 
         const float BeamSwing = 14f;   // degrees each way
 
         public static RefineryModel Build(Transform f, float w, float d, Color team)
         {
+            if (ImportedModel.Available("GasRefinery")) return BuildImported(f, w, d, team);
             var m = new RefineryModel();
             float hw = w / 2f, hd = d / 2f;
 
@@ -103,6 +107,44 @@ namespace Wasteland
             return m;
         }
 
+        /// <summary>
+        /// The Blender gas pump (Art/GasRefinery.blend): the same layout as the code-built one, in detail. Pivots come
+        /// from empties named GR_*; the pitman arm and polished rod are unit bars stretched between their end points.
+        /// </summary>
+        static RefineryModel BuildImported(Transform f, float w, float d, Color team)
+        {
+            var m = new RefineryModel { imported = true };
+            float k = Mathf.Min(w, d) / 3f;   // modelled 3 x 3 units; scaled to the footprint
+            m.barScale = k;
+            var root = ImportedModel.Spawn("GasRefinery", f, k, 180f);
+            System.Func<string, Transform> find = n => ImportedModel.FindDeep(root, n);
+            var beam = find("GR_Beam"); var crank = find("GR_Crank");
+            var pitman = find("GR_Pitman"); var rod = find("GR_Rod"); var flame = find("GR_Flame");
+            m.beam = ImportedModel.Regroup(beam, f, "Walking beam");
+            m.crank = ImportedModel.Regroup(crank, f, "Crank");
+            // These now live under the regrouped beam and crank, so look under the whole building.
+            m.beamTail = ImportedModel.FindDeep(f, "GR_BeamTail"); m.headTip = ImportedModel.FindDeep(f, "GR_HeadTip");
+            m.crankPin = ImportedModel.FindDeep(f, "GR_CrankPin"); m.wellTop = ImportedModel.FindDeep(f, "GR_WellTop");
+            m.pitman = ImportedModel.Regroup(pitman, f, "Pitman");
+            m.rod = ImportedModel.Regroup(rod, f, "Polished rod");
+            m.flame = ImportedModel.Regroup(flame, f, "Flame");
+            ImportedModel.Finish("GasRefinery", team, new[] { root, m.beam, m.crank, m.pitman, m.rod, m.flame });
+            m.LampPos = new Vector3(1.25f, 1.0f, -1.25f) * k;
+            m.Pose();
+            return m;
+        }
+
+        /// <summary>Stretches a unit bar (modelled straight up from its origin) from a to b.</summary>
+        void SpanBar(Transform bar, Vector3 a, Vector3 b)
+        {
+            var parent = bar.parent;
+            Vector3 la = parent.InverseTransformPoint(a), lb = parent.InverseTransformPoint(b);
+            bar.localPosition = la;
+            Vector3 dir = lb - la;
+            bar.localRotation = Quaternion.FromToRotation(Vector3.up, dir);
+            bar.localScale = new Vector3(1f, dir.magnitude / Mathf.Max(0.0001f, barScale), 1f);
+        }
+
         /// <summary>target: 1 = full speed, 0 = stopped. Eases toward it so the pump spins up and winds down.</summary>
         public void Tick(float dt, float target)
         {
@@ -113,7 +155,8 @@ namespace Wasteland
                 flicker += dt * 9f;
                 float k = target > 0.5f ? 1f : 0.55f;
                 float s = k * (0.85f + 0.15f * Mathf.Sin(flicker) * Mathf.Sin(flicker * 1.7f));
-                flame.localScale = new Vector3(0.4f * s, 0.7f * s * (1f + 0.1f * Mathf.Sin(flicker * 2.3f)), 0.4f * s);
+                if (imported) flame.localScale = new Vector3(s, s * (1f + 0.1f * Mathf.Sin(flicker * 2.3f)), s);
+                else flame.localScale = new Vector3(0.4f * s, 0.7f * s * (1f + 0.1f * Mathf.Sin(flicker * 2.3f)), 0.4f * s);
             }
         }
 
@@ -125,6 +168,12 @@ namespace Wasteland
             float s = Mathf.Sin(phase);
             beam.localRotation = Quaternion.Euler(0f, 0f, BeamSwing * s);            // tail up when s > 0, head down
             crank.localRotation = Quaternion.Euler(0f, 0f, phase * Mathf.Rad2Deg - 90f);
+            if (imported)
+            {
+                SpanBar(pitman, crankPin.position, beamTail.position);
+                SpanBar(rod, wellTop.position, headTip.position);
+                return;
+            }
             Span(pitman, crankPin.position, beamTail.position, 0.12f);
             Span(rod, wellTop.position, headTip.position, 0.07f);
         }

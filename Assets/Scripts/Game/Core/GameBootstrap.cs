@@ -23,6 +23,9 @@ namespace Wasteland
         public static MapType PracticeMapType;
         public static int PracticeMapSize, PracticeSeed;
 
+        /// <summary>The offline lobby's players, bots and teams (kept, so "new match" replays the same line-up).</summary>
+        public static MatchRoster PracticeRoster;
+
         SimDriver driver;
         RtsCamera rtsCamera;
         GameData data;
@@ -137,7 +140,10 @@ namespace Wasteland
             economyHud.worldView = worldView;
             economyHud.cam = cam;
 
-            gameObject.AddComponent<InGameMenu>().driver = driver;
+            var menu = gameObject.AddComponent<InGameMenu>();   // Escape / F10
+            menu.driver = driver;
+            menu.selection = selection;
+            menu.bootstrap = this;
             gameObject.AddComponent<ChatHUD>().driver = driver; // Enter to chat (bottom left)
 
             driver.WorldChanged += OnWorldChanged;
@@ -160,6 +166,12 @@ namespace Wasteland
             if (matchSeed == 0) matchSeed = Random.Range(1, 1000000);
             int size = mapTiles > 0 ? Mathf.Clamp(mapTiles, 64, 256) : data.Map.SandboxSize;
             var setup = scenario == Scenario.CityCrossing ? MatchSetup.CityCrossing(matchSeed) : MatchSetup.Sandbox(matchSeed, size, mapType);
+            if (scenario == Scenario.Sandbox && PracticeRoster != null && OnlineService.PendingSession == null)
+            {
+                PracticeRoster.ApplyTo(ref setup);
+                PlayerNames.Set(PracticeRoster.Names());
+            }
+            else PlayerNames.Set(null);
             driver.LocalPlayer = 0;
             driver.StartMatch(setup, data);
         }

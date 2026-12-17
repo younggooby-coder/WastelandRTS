@@ -102,10 +102,24 @@ namespace Wasteland
             return go;
         }
 
+        int shapeDrawn = -1;
+
         void LateUpdate()
         {
             var world = driver.World;
             if (world == null || sheet == null) return;
+            // A steep road changed the ground's shape: re-drape the sheet over it.
+            TerrainShape.Ensure(world.Map);
+            if (shapeDrawn < 0) shapeDrawn = TerrainShape.Version;
+            if (TerrainShape.Version != shapeDrawn && !TerrainShape.IsFlat && sheet.GetComponent<MeshFilter>() != null)
+            {
+                shapeDrawn = TerrainShape.Version;
+                var fresh = DrapedSheet(world.Map);
+                var old = sheet.GetComponent<MeshFilter>().sharedMesh;
+                sheet.GetComponent<MeshFilter>().sharedMesh = fresh.GetComponent<MeshFilter>().sharedMesh;
+                Destroy(fresh);
+                if (old != null) Destroy(old);
+            }
 
             bool show = ShowFog && world.Setup.Scenario == Scenario.Sandbox;
             if (sheet.activeSelf != show) sheet.SetActive(show);

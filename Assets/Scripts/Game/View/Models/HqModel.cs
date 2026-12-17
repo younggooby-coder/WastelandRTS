@@ -16,6 +16,7 @@ namespace Wasteland
 
         public static HqModel Build(Transform f, float w, float d, Color team)
         {
+            if (ImportedModel.Available("CommandHQ")) return BuildImported(f, w, d, team);
             var m = new HqModel();
             float hw = w / 2f, hd = d / 2f;
 
@@ -130,6 +131,24 @@ namespace Wasteland
             Box(f, "Crate", new Vector3(-bw / 2f + 0.55f, 1.1f, front - 0.9f), new Vector3(0.45f, 0.4f, 0.45f), Wood * 0.85f, new Vector3(0f, -8f, 0f));
 
             m.LampPos = new Vector3(bw / 2f - 0.5f, roof + 0.5f, front + 0.4f);
+            return m;
+        }
+
+        /// <summary>
+        /// The Blender HQ (Art/CommandHQ.blend): a sealed vault bunker on a plinth with round vault doors, an airlock
+        /// unloading bay and decontamination arch, and a control tower whose radar dish ("Radar") turns.
+        /// </summary>
+        static HqModel BuildImported(Transform f, float w, float d, Color team)
+        {
+            var m = new HqModel();
+            float k = Mathf.Min(w, d) / 4f;   // modelled 4 x 4 units; scaled to the footprint
+            var root = ImportedModel.Spawn("CommandHQ", f, k, 180f);
+            var radar = ImportedModel.FindDeep(root, "Radar");
+            if (radar != null) m.Radar = ImportedModel.Regroup(radar, f, "Radar");
+            ImportedModel.Finish("CommandHQ", team, m.Radar != null ? new[] { root, m.Radar } : new[] { root }, "MastTip");
+            var tip = ImportedModel.FindDeep(root, "MastTip");
+            if (tip != null) m.MastTip = tip.GetComponent<Renderer>();
+            m.LampPos = new Vector3(1.55f, 1.0f, -1.55f) * k;   // front-right corner of the plinth
             return m;
         }
 

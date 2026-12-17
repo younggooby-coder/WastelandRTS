@@ -8,14 +8,55 @@ namespace Wasteland.Sim
     /// <summary>
     /// Roads and walls. Both are laid by workers exactly like pipes (an L-shaped line, one tile at a time, paid
     /// for up front), belong to whoever is laying them until each tile is finished, and are neutral after that:
-    ///  - A finished road tile speeds up ground units on it ([roads] speed). Roads only go on open ground for now
-    ///    (hills stay impassable; a later upgrade can let roads climb them).
+    ///  - A finished road tile speeds up ground units on it ([roads] speed). Roads go on open ground, and - once the
+    ///    player has researched Steep roads - up hills too: a finished road on a hill tile cuts a way through it
+    ///    for every ground unit (the cut stays even if that road tile is later destroyed).
     ///  - A finished wall tile blocks ground units (aircraft fly over; it doesn't block sight).
     /// Like pipes, both have hit points and can only be attacked on purpose (F). Target ids for tiles:
     /// -(tile + 1 + kind * tiles), so pipes keep -(tile + 1).
     /// </summary>
     public sealed partial class SimWorld
     {
+        // Diagonal joins: per tile and line kind, which corner-neighbours it's joined to (a line laid diagonally). Bit i
+        // is FlowField direction 4 + i: 1 = (+1,+1), 2 = (+1,-1), 4 = (-1,+1), 8 = (-1,-1). Pipes conduct along them.
+        byte[] pipeDiag, roadDiag, wallDiag;
+
+        byte[] DiagArray(LineKind kind) => kind == LineKind.Road ? roadDiag : kind == LineKind.Wall ? wallDiag : pipeDiag;
+
+        /// <summary>Which corner-neighbours this tile's line of the given kind is joined to (see the bits above).</summary>
+        public int DiagLinksAt(LineKind kind, int tx, int ty) => Map.InBounds(tx, ty) ? DiagArray(kind)[ty * Map.Width + tx] : 0;
+
+        public static int DiagBit(int dx, int dy) => dx > 0 ? (dy > 0 ? 1 : 2) : (dy > 0 ? 4 : 8);
+
+        /// <summary>Joins every pair of corner-neighbouring tiles that follow each other along a laid line.</summary>
+        void LinkDiagonals(LineKind kind, List<int> path)
+        {
+            var diag = DiagArray(kind);
+            int w = Map.Width;
+            for (int i = 1; i < path.Count; i++)
+            {
+                int a = path[i - 1], b = path[i];
+                int dx = b % w - a % w, dy = b / w - a / w;
+                if (dx == 0 || dy == 0 || dx < -1 || dx > 1 || dy < -1 || dy > 1) continue;
+                diag[a] |= (byte)DiagBit(dx, dy);
+                diag[b] |= (byte)DiagBit(-dx, -dy);
+            }
+        }
+
+        /// <summary>A tile's line is gone: undo its diagonal joins (and its neighbours' joins to it).</summary>
+        void UnlinkDiagonals(LineKind kind, int t)
+        {
+            var diag = DiagArray(kind);
+            int w = Map.Width, x = t % w, y = t / w;
+            for (int dx = -1; dx <= 1; dx += 2)
+                for (int dy = -1; dy <= 1; dy += 2)
+                {
+                    if ((diag[t] & DiagBit(dx, dy)) == 0 || !Map.InBounds(x + dx, y + dy)) continue;
+                    diag[(y + dy) * w + x + dx] &= (byte)~DiagBit(-dx, -dy);
+                }
+            diag[t] = 0;
+        }
+
         int[] roadOwner, wallOwner;     // per tile: the player laying it, NeutralPipe once finished, or -1
         Fix[] roadProgress, wallProgress, roadHp, wallHp;
 
@@ -24,6 +65,9 @@ namespace Wasteland.Sim
             int n = Map.Width * Map.Height;
             roadOwner = new int[n];
             wallOwner = new int[n];
+            pipeDiag = new byte[n];
+            roadDiag = new byte[n];
+            wallDiag = new byte[n];
             for (int i = 0; i < n; i++) { roadOwner[i] = -1; wallOwner[i] = -1; }
             roadProgress = new Fix[n];
             wallProgress = new Fix[n];
@@ -97,7 +141,9 @@ namespace Wasteland.Sim
                 if (!Map.InBounds(tx, ty)) return false;
                 if (owners[t] == player || (kind == LineKind.Road ? RoadFinished(t) : WallFinished(t))) continue;
                 if (owners[t] >= 0) return false;                       // someone else's, being laid
-                if (Map.IsBlocked(tx, ty) || buildingAt[t] != 0 || NodeBlocksConstruction(tx, ty)) return false;
+                // Steep roads (research) can go up hills: finishing one cuts a way through (Map.OpenCut).
+                bool climb = kind == LineKind.Road && Map.IsHill(tx, ty) && !Map.IsCut(tx, ty) && CanBuildSteepRoads(player);
+                if ((Map.IsBlocked(tx, ty) && !climb) || buildingAt[t] != 0 || NodeBlocksConstruction(tx, ty)) return false;
                 if (wallOwner[t] >= 0) return false;                    // nothing goes through a wall
                 if (kind == LineKind.Wall && (pipeOwner[t] >= 0 || roadOwner[t] >= 0)) return false; // walls don't go on pipes or roads
                 newTiles++;
@@ -156,6 +202,8 @@ namespace Wasteland.Sim
                 roadOwner[t] = NeutralPipe;
                 roadProgress[t] = Data.Roads.BuildTimePerTile;
                 roadHp[t] = Fix.FromInt(Data.Roads.Hp);
+                int x = t % Map.Width, y = t / Map.Width;
+                if (Map.IsHill(x, y) && !Map.IsCut(x, y)) Map.OpenCut(x, y); // a steep road: the way up is open for good
                 return;
             }
             wallOwner[t] = NeutralPipe;
@@ -166,6 +214,7 @@ namespace Wasteland.Sim
 
         void DestroyRoad(int t)
         {
+            UnlinkDiagonals(LineKind.Road, t);
             roadOwner[t] = -1;
             roadProgress[t] = Fix.Zero;
             roadHp[t] = Fix.Zero;
@@ -175,6 +224,7 @@ namespace Wasteland.Sim
 
         void DestroyWall(int t)
         {
+            UnlinkDiagonals(LineKind.Wall, t);
             wallOwner[t] = -1;
             wallProgress[t] = Fix.Zero;
             wallHp[t] = Fix.Zero;

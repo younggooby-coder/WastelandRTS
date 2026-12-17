@@ -33,11 +33,16 @@ namespace Wasteland
 
         int sequence;
 
+        /// <summary>The computer players. Every machine runs the same bots on the same ticks, so their orders are the
+        /// same everywhere and never need sending.</summary>
+        public readonly List<ScriptedPlayer> Bots = new List<ScriptedPlayer>();
+
         public NetMatch(LockstepSession session, SimWorld world, int inputDelay)
         {
             Session = session;
             World = world;
             InputDelay = inputDelay;
+            foreach (int p in SimDriver.BotPlayers(world.Setup)) Bots.Add(new ScriptedPlayer(world, p, 1000000 + p) { AttackWaves = true });
             Session.MarkRunning();
             // Ticks before the first possible command have nothing in them: close them now.
             Session.CloseThrough(World.Tick + InputDelay - 1);
@@ -63,6 +68,19 @@ namespace Wasteland
         public void Pump()
         {
             Session.Poll();
+            // Host: anyone who dropped out is resigned for everyone. The command goes out before our END for its tick
+            // (one tick past what we've closed), and everything that player sent came through us before they left, so
+            // every machine resigns them on the same tick.
+            while (Session.IsHost && Session.LeftPlayers.Count > 0)
+            {
+                int gone = Session.LeftPlayers.Dequeue();
+                if (!Connected || World.Resigned[gone]) continue;
+                var resign = SimCommand.Resign(gone);
+                resign.Tick = World.Tick + InputDelay + 1;
+                resign.Sequence = 3000000 + gone; // after anything of theirs on that tick
+                World.Enqueue(resign);
+                Session.SendCommand(resign);
+            }
             foreach (var command in Session.TakePeerCommands())
             {
                 // Can't happen if both sides follow the rule; if it does, this machine would play without it.
@@ -79,6 +97,7 @@ namespace Wasteland
             if (Session.PeerClosedThrough < World.Tick) return false;
 
             Session.CloseThrough(World.Tick + InputDelay);
+            if (World.Winner < 0) foreach (var bot in Bots) if (!World.Defeated[bot.Player]) bot.Update();
             World.Step();
             if (World.Tick % SimWorld.CheckpointInterval == 0 && World.Checkpoints.TryGetValue(World.Tick, out ulong hash))
                 Session.SendHash(World.Tick, hash);
@@ -86,28 +105,30 @@ namespace Wasteland
             return true;
         }
 
-        readonly List<int> checkedTicks = new List<int>();
+        /// <summary>Which player's hash disagreed with ours first (-1 if none).</summary>
+        public int DesyncPlayer { get; private set; } = -1;
 
         void CheckHashes()
         {
             if (Desynced) return;
-            checkedTicks.Clear();
-            foreach (var kv in Session.PeerHashes)
+            var reports = Session.PeerHashes;
+            for (int i = 0; i < reports.Count; i++)
             {
-                if (!World.Checkpoints.TryGetValue(kv.Key, out ulong mine)) continue; // we haven't got there yet
-                checkedTicks.Add(kv.Key);
-                if (mine != kv.Value)
+                var r = reports[i];
+                if (!World.Checkpoints.TryGetValue(r.Tick, out ulong mine)) continue; // we haven't got there yet
+                reports.RemoveAt(i--);
+                if (mine != r.Hash)
                 {
-                    if (!Desynced || kv.Key < DesyncTick)
+                    if (!Desynced || r.Tick < DesyncTick)
                     {
-                        DesyncTick = kv.Key;
+                        DesyncTick = r.Tick;
+                        DesyncPlayer = r.Player;
                         LocalDesyncHash = mine;
-                        RemoteDesyncHash = kv.Value;
+                        RemoteDesyncHash = r.Hash;
                     }
                 }
-                else if (kv.Key > LastVerifiedTick) LastVerifiedTick = kv.Key;
+                else if (r.Tick > LastVerifiedTick) LastVerifiedTick = r.Tick;
             }
-            foreach (int t in checkedTicks) Session.PeerHashes.Remove(t);
         }
     }
 }

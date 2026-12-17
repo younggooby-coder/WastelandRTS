@@ -60,6 +60,10 @@ namespace Wasteland
         static readonly Color Olive = new Color(0.3f, 0.33f, 0.2f);
         static readonly Color Hazard = new Color(0.7f, 0.56f, 0.15f);
         static readonly Color OilStain = new Color(0.12f, 0.12f, 0.1f);
+        static readonly Color Charred = new Color(0.17f, 0.16f, 0.15f);
+        static readonly Color Soot = new Color(0.09f, 0.085f, 0.08f);
+        static readonly Color SchoolYellow = new Color(0.72f, 0.57f, 0.2f);
+        static readonly Color SignRed = new Color(0.6f, 0.16f, 0.12f);
 
         public static int TierOf(int max) => max <= 100 ? 0 : max <= 220 ? 1 : max <= 400 ? 2 : 3;
 
@@ -128,11 +132,12 @@ namespace Wasteland
         // ---------------- Wrecks ----------------
 
         /// <summary>Builds a wreck for a node with starting amount "max" under body. seed must be stable per node.</summary>
-        public static ScrapPile BuildWreck(Transform body, int seed, int max)
+        /// <param name="bus">A 3-tile wreck (1x3 or 3x1 on the map): always the school bus, laid along the body's +Z.</param>
+        public static ScrapPile BuildWreck(Transform body, int seed, int max, bool bus = false)
         {
             ScrapPile pile;
             var b = NewBuilder(body, seed, out pile);
-            int tier = TierOf(max);
+            int tier = bus ? 3 : TierOf(max);
             pile.Tier = tier;
             switch (tier)
             {
@@ -147,7 +152,7 @@ namespace Wasteland
                 case 1:
                 {
                     b.Frame(Vector3.zero, 0f, 0f, 0f, 0.85f);
-                    pile.Variant = Small(b, b.rng.Next(6));
+                    pile.Variant = b.Chance(0.3) ? BurntCar(b, b.rng.Next(3), PickPose(b)) : Small(b, b.rng.Next(6));
                     b.Frame(Vector3.zero, 0f, 0f, 0f, 1f);
                     b.Debris(3, 3, 0.6f, 0.95f, 0.18f, 0.32f);
                     break;
@@ -156,7 +161,7 @@ namespace Wasteland
                 {
                     b.Ball(0, "Heap", new Vector3(0f, 0f, 0f), new Vector3(2.0f, 0.45f, 1.9f), DarkMetal * 1.15f);
                     b.Frame(new Vector3(0f, 0.08f, 0f), 0f, 0f, 0f, 0.85f);
-                    pile.Variant = Medium(b, b.rng.Next(6));
+                    pile.Variant = b.Chance(0.25) ? BurntCarMedium(b) : Medium(b, b.rng.Next(6));
                     // A smaller find at the edge that goes early.
                     float a = b.R(0f, 360f);
                     b.Frame(Quaternion.Euler(0f, a, 0f) * new Vector3(0.95f, 0f, 0f), b.R(0f, 360f), 0f, 0f, 0.5f);
@@ -170,6 +175,24 @@ namespace Wasteland
                 }
                 default:
                 {
+                    if (bus)
+                    {
+                        // A school bus wreck (~5.3 long) filling its 3-tile node lengthwise, finds strewn beside it.
+                        b.Frame(Vector3.zero, b.Chance(0.5) ? 0f : 180f, 0f, 0f, 1f);
+                        pile.Variant = SchoolBus(b);
+                        for (int i = 0; i < 2; i++)
+                        {
+                            float a = b.R(-40f, 40f) + i * 180f;
+                            b.Frame(Quaternion.Euler(0f, a, 0f) * new Vector3(1.6f, 0f, 0f), b.R(0f, 360f), 0f, 0f, 0.5f);
+                            b.shift = 1 + i;
+                            Tiny(b, b.rng.Next(5));
+                        }
+                        b.shift = 0;
+                        b.Frame(Vector3.zero, 0f, 0f, 0f, 1f);
+                        b.Debris(3, 5, 1.2f, 1.8f, 0.2f, 0.4f);
+                        b.Debris(2, 3, 1.0f, 1.5f, 0.2f, 0.35f);
+                        break;
+                    }
                     // A proper junk mountain: a mound, a big wreck on top, satellites around it.
                     b.Ball(0, "Mound", new Vector3(0f, 0.05f, 0f), new Vector3(2.3f, 0.9f, 2.1f), DarkMetal * 1.1f);
                     b.Ball(1, "Mound", new Vector3(b.R(-0.4f, 0.4f), 0.35f, b.R(-0.4f, 0.4f)), new Vector3(1.6f, 0.7f, 1.5f), Rust[1] * 0.8f);
@@ -243,6 +266,162 @@ namespace Wasteland
                 case 3: ContainerStack(b); return "Container stack";
                 default: Girders(b, 1.4f); b.shift = 1; Boiler(b, b.Pick(Rust), new Vector3(0.2f, 0.9f, 0f), 0.6f); b.shift = 0; return "Girder heap";
             }
+        }
+
+        // ---------------- Burnt cars and the school bus ----------------
+
+        /// <summary>0 upright (62%), 1 on its roof (20%), 2 on its side (18%).</summary>
+        static int PickPose(B b)
+        {
+            double r = b.rng.NextDouble();
+            return r < 0.62 ? 0 : r < 0.82 ? 1 : 2;
+        }
+
+        static string BurntCarMedium(B b)
+        {
+            string name = BurntCar(b, b.rng.Next(3), PickPose(b));
+            if (b.Chance(0.5)) { Tyres(b, new Vector3(-1.1f, 0f, -0.7f), 0.55f); return name + " + tyres"; }
+            Barrels(b, new Vector3(1.1f, 0f, 0.8f), 0.55f);
+            return name + " + drums";
+        }
+
+        /// <summary>
+        /// A burnt-out car (style 0 sedan, 1 pickup, 2 hatchback; ~2.3-2.9 long before the tier's scale): charred, rusty
+        /// or faded paint, dark broken windows, maybe on bare rims. Stripping (layer 3 goes first): a loose door, popped
+        /// lids, patches and the rear wheels; then the cabin, windows, front wheels and bumpers; then the body shell;
+        /// the bare chassis stays to the end. Flipped or on-its-side cars keep the crushed shell (what touches the ground)
+        /// as the core instead, so nothing is left floating.
+        /// </summary>
+        static string BurntCar(B b, int style, int pose)
+        {
+            Vector3 fp; Quaternion fr; float fs;
+            Nest(b, Vector3.zero, 1f, out fp, out fr, out fs);
+            double paint = b.rng.NextDouble();
+            Color body = paint < 0.4 ? Charred : paint < 0.75 ? Rust[0] : b.Pick(Paint);
+            Color patch = body == Charred ? Rust[0] : Soot;
+            bool rims = b.Chance(0.5);
+            float len, wid = 1.4f, lowH = 0.5f, cabL, cabZ, cabH;
+            switch (style)
+            {
+                case 1: len = 2.9f; lowH = 0.55f; cabL = 0.95f; cabZ = 0.4f; cabH = 0.48f; break;
+                case 2: len = 2.3f; wid = 1.32f; cabL = 1.2f; cabZ = -0.25f; cabH = 0.44f; break;
+                default: len = 2.6f; cabL = 1.25f; cabZ = -0.12f; cabH = 0.42f; break;
+            }
+            float wr = rims ? 0.21f : 0.3f, lowY = wr + 0.12f, cabY = lowY + lowH / 2f + cabH / 2f, top = cabY + cabH / 2f;
+            bool upright = pose == 0;
+            int lChassis = upright ? 0 : 1, lShell = upright ? 1 : 0, lCab = upright ? 2 : 0, lWin = upright ? 2 : 1;
+
+            // On the ground, unaffected by the car's pose.
+            // (no ground stain disc under scrap: removed for a cleaner look)
+            b.Box(3, "Loose door", new Vector3((b.Chance(0.5) ? 1f : -1f) * (wid * 0.5f + 0.6f), 0.05f, b.R(-0.6f, 0.6f)), new Vector3(0.95f, 0.05f, 0.8f), body,
+                new Vector3(b.R(-5f, 5f), b.R(0f, 360f), b.R(-5f, 5f)));
+
+            switch (pose)
+            {
+                case 1:
+                    b.fp = fp + fr * (new Vector3(0f, top - 0.05f, 0f) * fs);
+                    b.fr = fr * Quaternion.Euler(b.R(-3f, 3f), 0f, 180f + b.R(-4f, 4f));
+                    break;
+                case 2:
+                    b.fp = fp + fr * (new Vector3(0f, wid / 2f + 0.12f, 0f) * fs);
+                    b.fr = fr * Quaternion.Euler(b.R(-3f, 3f), 0f, (b.Chance(0.5) ? 90f : -90f) + b.R(-5f, 5f));
+                    break;
+                default:
+                    b.fr = fr * Quaternion.Euler(b.R(-3f, 3f), 0f, b.R(-4f, 4f));
+                    break;
+            }
+            b.Box(lChassis, "Chassis", new Vector3(0f, lowY - lowH * 0.3f, 0f), new Vector3(wid * 0.7f, lowH * 0.45f, len * 0.92f), DarkMetal);
+            b.Box(lShell, "Body", new Vector3(0f, lowY, 0f), new Vector3(wid, lowH, len), body);
+            b.Box(lShell, "Grille", new Vector3(0f, lowY, len / 2f + 0.01f), new Vector3(wid * 0.8f, lowH * 0.45f, 0.02f), Soot);
+            b.Box(lCab, "Cabin", new Vector3(0f, cabY, cabZ), new Vector3(wid * 0.88f, cabH, cabL), body);
+            b.Box(lWin, "Broken windows", new Vector3(0f, cabY + 0.02f, cabZ), new Vector3(wid * 0.9f, cabH * 0.58f, cabL + 0.03f), Glass);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                b.Box(2, "Bumper", new Vector3(0f, lowY - lowH * 0.3f, s * (len / 2f + 0.04f)), new Vector3(wid * 1.02f, 0.12f, 0.07f), Rust[1]);
+                for (int k = -1; k <= 1; k += 2)
+                {
+                    var w = b.Cyl(k > 0 ? 2 : 3, "Wheel", new Vector3(s * wid / 2f, wr, k * (len / 2f - 0.5f)), wr * 2f, 0.24f, rims ? Rust[2] * 0.7f : Tyre, new Vector3(0f, 0f, 90f));
+                    w.name = rims ? "Rim" : "Wheel";
+                }
+            }
+            switch (style)
+            {
+                case 1:
+                {
+                    float bedEnd = cabZ - cabL / 2f, bedZ = (-len / 2f + bedEnd) / 2f, bedL = bedEnd + len / 2f, wy = lowY + lowH / 2f + 0.14f;
+                    b.Box(2, "Bed side", new Vector3(-wid / 2f + 0.04f, wy, bedZ), new Vector3(0.07f, 0.28f, bedL), body);
+                    b.Box(3, "Bed side", new Vector3(wid / 2f - 0.04f, wy, bedZ), new Vector3(0.07f, 0.28f, bedL), body);
+                    b.Box(3, "Tailgate", new Vector3(0f, wy, -len / 2f + 0.04f), new Vector3(wid, 0.28f, 0.07f), patch);
+                    break;
+                }
+                case 2:
+                    b.Box(lCab, "Hatch", new Vector3(0f, cabY - 0.05f, cabZ - cabL / 2f - 0.12f), new Vector3(wid * 0.86f, cabH * 0.95f, 0.32f), body, new Vector3(35f, 0f, 0f));
+                    break;
+                default:
+                    if (b.Chance(0.4))
+                        b.Box(3, "Trunk lid", new Vector3(0f, lowY + lowH / 2f + 0.17f, -len / 2f + 0.38f), new Vector3(wid * 0.85f, 0.05f, 0.6f), patch, new Vector3(-32f, 0f, 0f));
+                    break;
+            }
+            if (b.Chance(0.35))
+                b.Box(3, "Hood", new Vector3(0f, lowY + lowH / 2f + 0.19f, len / 2f - 0.5f), new Vector3(wid * 0.85f, 0.05f, 0.72f), patch, new Vector3(28f, 0f, 0f));
+            b.Box(3, "Patch", new Vector3(b.R(-0.25f, 0.25f), lowY + lowH / 2f + 0.007f, b.R(0.35f, len / 2f - 0.35f)),
+                new Vector3(b.R(0.3f, 0.55f), 0.014f, b.R(0.3f, 0.55f)), patch);
+            float side = b.Chance(0.5) ? 1f : -1f;
+            b.Box(3, "Patch", new Vector3(side * (wid / 2f + 0.007f), lowY, b.R(-0.6f, 0.6f)), new Vector3(0.014f, lowH * 0.55f, b.R(0.4f, 0.85f)), b.Chance(0.5) ? Rust[0] : patch);
+            Unnest(b, fp, fr, fs);
+            return (style == 1 ? "Burnt pickup" : style == 2 ? "Burnt hatchback" : "Burnt sedan") + (pose == 1 ? " (on its roof)" : pose == 2 ? " (on its side)" : rims ? " (on rims)" : "");
+        }
+
+        /// <summary>
+        /// A rusted school bus scaled down to a ~5.3 long landmark wreck (~1.9 tall), sagging to one side on flat tyres.
+        /// Stripping: roof, rust patches, stop arm, a loose roof panel and the rear tyres go first; then the window
+        /// band, pillars, windscreen, rear door and front tyres; then the lower body, hood and bumpers; the bare chassis
+        /// frame and axles stay to the end.
+        /// </summary>
+        static string SchoolBus(B b)
+        {
+            Vector3 fp; Quaternion fr; float fs;
+            Nest(b, Vector3.zero, 1f, out fp, out fr, out fs);
+            // (no ground stain disc under scrap: removed for a cleaner look)
+            b.Box(3, "Roof panel", new Vector3(b.Chance(0.5) ? 1.4f : -1.4f, 0.06f, b.R(-1.5f, 1.0f)), new Vector3(1.1f, 0.05f, 1.4f), SchoolYellow * 0.85f,
+                new Vector3(b.R(-6f, 6f), b.R(0f, 360f), b.R(-6f, 6f)));
+            b.fr = fr * Quaternion.Euler(b.R(-1.5f, 1.5f), 0f, (b.Chance(0.5) ? 1f : -1f) * b.R(2f, 5f));
+            const float W = 1.6f, zb = -0.45f, bodyL = 4.4f;   // body z -2.65..1.75, hood to 2.45
+            Color y = SchoolYellow * b.R(0.88f, 1.02f);
+            // Core: chassis frame and axles.
+            b.Box(0, "Chassis", new Vector3(0f, 0.32f, 0f), new Vector3(1.1f, 0.22f, 5.0f), DarkMetal);
+            b.Box(0, "Axle", new Vector3(0f, 0.27f, 1.85f), new Vector3(1.5f, 0.1f, 0.12f), DarkMetal);
+            b.Box(0, "Axle", new Vector3(0f, 0.27f, -1.6f), new Vector3(1.5f, 0.1f, 0.12f), DarkMetal);
+            // Lower body.
+            b.Box(1, "Lower body", new Vector3(0f, 0.78f, zb), new Vector3(W, 0.7f, bodyL), y);
+            b.Box(1, "Stripe", new Vector3(0f, 1.02f, zb), new Vector3(W + 0.03f, 0.06f, bodyL), Soot);
+            b.Box(1, "Stripe", new Vector3(0f, 0.8f, zb), new Vector3(W + 0.03f, 0.06f, bodyL), Soot);
+            b.Box(1, "Hood", new Vector3(0f, 0.72f, 2.1f), new Vector3(1.45f, 0.62f, 0.7f), y);
+            b.Box(1, "Grille", new Vector3(0f, 0.72f, 2.46f), new Vector3(0.9f, 0.36f, 0.03f), Soot);
+            b.Box(1, "Bumper", new Vector3(0f, 0.42f, 2.55f), new Vector3(1.65f, 0.16f, 0.12f), Soot);
+            b.Box(1, "Bumper", new Vector3(0f, 0.42f, -2.72f), new Vector3(1.65f, 0.16f, 0.12f), Soot);
+            // Upper body: broken window band with pillars, windscreen, rear emergency door.
+            b.Box(2, "Broken windows", new Vector3(0f, 1.4f, zb), new Vector3(W + 0.02f, 0.5f, bodyL - 0.1f), Glass);
+            for (int i = 0; i < 5; i++)
+                b.Box(2, "Pillar", new Vector3(0f, 1.4f, zb - bodyL / 2f + 0.3f + i * (bodyL - 0.6f) / 4f), new Vector3(W + 0.04f, 0.5f, 0.1f), y);
+            b.Box(2, "Windscreen", new Vector3(0f, 1.4f, zb + bodyL / 2f + 0.01f), new Vector3(W * 0.9f, 0.48f, 0.04f), Glass);
+            b.Box(2, "Rear door", new Vector3(0f, 1.05f, zb - bodyL / 2f - 0.01f), new Vector3(0.7f, 1.0f, 0.03f), DarkMetal);
+            // Roof and loose bits.
+            b.Box(3, "Roof", new Vector3(0f, 1.7f, zb), new Vector3(W * 0.97f, 0.1f, bodyL - 0.05f), new Color(0.7f, 0.66f, 0.52f));
+            b.Box(3, "Stop arm", new Vector3(-(W / 2f + 0.04f), 1.25f, 1.2f), new Vector3(0.03f, 0.3f, 0.3f), SignRed);
+            int rust = 2 + b.rng.Next(2);
+            for (int i = 0; i < rust; i++)
+            {
+                float s = b.Chance(0.5) ? 1f : -1f;
+                b.Box(3, "Rust", new Vector3(s * (W / 2f + 0.012f), b.R(0.6f, 1.0f), b.R(-2.4f, 1.5f)), new Vector3(0.012f, b.R(0.25f, 0.45f), b.R(0.4f, 0.9f)), Rust[0]);
+            }
+            // Flat tyres (squashed: the cylinder's local X ends up vertical).
+            for (int k = 0; k < 2; k++)
+                for (int s = -1; s <= 1; s += 2)
+                    b.P(k == 0 ? 2 : 3, PrimitiveType.Cylinder, "Flat tyre", new Vector3(s * (W / 2f - 0.03f), 0.26f, k == 0 ? 1.85f : -1.6f),
+                        new Vector3(0.52f, 0.12f, 0.68f), Tyre, new Vector3(0f, 0f, 90f));
+            Unnest(b, fp, fr, fs);
+            return "School bus";
         }
 
         // Each variant builds around the current frame. Optional (offset, scale) nest it inside the current frame.
@@ -428,7 +607,7 @@ namespace Wasteland
         {
             Vector3 fp; Quaternion fr; float fs;
             Nest(b, offset, scale, out fp, out fr, out fs);
-            b.Cyl(0, "Oil stain", new Vector3(0f, 0.01f, 0f), 1.6f, 0.01f, OilStain);
+            // (no ground stain disc under scrap: removed for a cleaner look)
             for (int i = 0; i < 6; i++)
             {
                 int layer = i < 2 ? 0 : i < 3 ? 1 : i < 5 ? 2 : 3;
@@ -459,7 +638,7 @@ namespace Wasteland
         {
             Vector3 fp; Quaternion fr; float fs;
             Nest(b, offset, scale, out fp, out fr, out fs);
-            b.Cyl(0, "Oil stain", new Vector3(0f, 0.01f, 0f), 1.4f, 0.01f, OilStain);
+            // (no ground stain disc under scrap: removed for a cleaner look)
             b.Box(0, "Block", new Vector3(0f, 0.35f, 0f), new Vector3(0.8f, 0.6f, 1.1f), DarkMetal * 1.3f);
             b.Box(1, "Head", new Vector3(-0.2f, 0.75f, 0f), new Vector3(0.5f, 0.25f, 1.15f), Rust[2], new Vector3(0f, 0f, 20f));
             b.Box(1, "Head", new Vector3(0.2f, 0.75f, 0f), new Vector3(0.5f, 0.25f, 1.15f), Rust[2], new Vector3(0f, 0f, -20f));
@@ -508,7 +687,7 @@ namespace Wasteland
             ScrapPile pile;
             var b = NewBuilder(body, seed, out pile);
             int v = b.rng.Next(4);
-            b.Cyl(0, "Scorch", new Vector3(0f, 0.012f, 0f), 1.5f, 0.01f, OilStain * 1.6f);
+            // (no ground stain disc under scrap: removed for a cleaner look)
             switch (v)
             {
                 case 0:

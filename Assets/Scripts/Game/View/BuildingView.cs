@@ -4,7 +4,7 @@ using Wasteland.Sim;
 namespace Wasteland
 {
     /// <summary>
-    /// Greybox building. Under construction it shows a scaffold frame that rises with progress. When finished
+    /// Greybox building. Under construction it shows an iron-girder blueprint that goes up with progress. When finished
     /// it shows the building in its owner's colour, with a status light: green when the network has full power,
     /// amber when it's short, red when there's none or the building isn't connected to a depository.
     /// Detailed models (HQ, refinery, gate, windmill, factories) live in View/Models and animate from here.
@@ -15,6 +15,7 @@ namespace Wasteland
 
         SimWorld world;
         Transform finished, scaffold, turret;
+        BlueprintModel blueprint;
         Renderer statusLight;
         GameObject selectionFrame;
         Material green, amber, red;
@@ -32,7 +33,7 @@ namespace Wasteland
         NitrousPlantModel nitrousPlant;
         RunGunLabModel runGunLab;
         BallisticsLabModel ballisticsLab;
-        ConcussiveLabModel concussiveLab;
+        NapalmWorksModel napalmWorks;
         ResistancesLabModel resistancesLab;
         bool gateOpen;
         Vector3? gateTrack;
@@ -59,7 +60,8 @@ namespace Wasteland
             float tile = MapGrid.TileSize.ToFloat();
             width = Building.Width * tile;
             depth = Building.Height * tile;
-            transform.position = new Vector3(Building.X * tile + width / 2f, 0f, Building.Y * tile + depth / 2f);
+            float bx = Building.X * tile + width / 2f, bz = Building.Y * tile + depth / 2f;
+            transform.position = new Vector3(bx, TerrainShape.HeightAt(bx, bz), bz); // mesa tops are raised
 
             green = Visuals.MakeMaterial(new Color(0.3f, 0.9f, 0.35f));
             amber = Visuals.MakeMaterial(new Color(0.95f, 0.7f, 0.2f));
@@ -69,14 +71,9 @@ namespace Wasteland
             finished.SetParent(transform, false);
             BuildShape(Building.Type.Key, Visuals.PlayerColor(Building.Owner));
 
-            scaffold = new GameObject("Scaffold").transform;
-            scaffold.SetParent(transform, false);
-            float w = width - 0.4f, d = depth - 0.4f;
-            Visuals.Shape(PrimitiveType.Cube, scaffold, "Slab", new Vector3(0f, 0.1f, 0f), new Vector3(w, 0.2f, d), Steel);
-            foreach (var corner in new[] { new Vector2(-1, -1), new Vector2(1, -1), new Vector2(-1, 1), new Vector2(1, 1) })
-                Visuals.Shape(PrimitiveType.Cube, scaffold, "Post", new Vector3(corner.x * w / 2f, 1.5f, corner.y * d / 2f), new Vector3(0.2f, 3f, 0.2f), Wood);
-            Visuals.Shape(PrimitiveType.Cube, scaffold, "Beam", new Vector3(0f, 3f, -d / 2f), new Vector3(w, 0.15f, 0.15f), Wood);
-            Visuals.Shape(PrimitiveType.Cube, scaffold, "Beam", new Vector3(0f, 3f, d / 2f), new Vector3(w, 0.15f, 0.15f), Wood);
+            // Construction: an iron-girder blueprint that goes up piece by piece (View/Models/BlueprintModel).
+            blueprint = BlueprintModel.Build(transform, width - 0.4f, depth - 0.4f, Visuals.PlayerColor(Building.Owner));
+            scaffold = blueprint.Root;
 
             // Selection: a thin frame around the footprint.
             selectionFrame = new GameObject("Selection");
@@ -126,9 +123,9 @@ namespace Wasteland
                     ballisticsLab = BallisticsLabModel.Build(f, w, d, team);
                     lampPos = ballisticsLab.LampPos;
                     break;
-                case "concussive_lab":
-                    concussiveLab = ConcussiveLabModel.Build(f, w, d, team);
-                    lampPos = concussiveLab.LampPos;
+                case "napalm_works":
+                    napalmWorks = NapalmWorksModel.Build(f, w, d, team);
+                    lampPos = napalmWorks.LampPos;
                     break;
                 case "resistances_lab":
                     resistancesLab = ResistancesLabModel.Build(f, w, d, team);
@@ -191,7 +188,7 @@ namespace Wasteland
         {
             if (Building.Owner != localPlayer && world.Setup.Scenario == Scenario.Sandbox && !spotted)
             {
-                spotted = world.IsVisible(localPlayer, Building.Center);
+                spotted = !FogView.ShowFog || world.IsVisible(localPlayer, Building.Center); // fog switched off: everything shows
                 bool hide = !spotted;
                 if (finished.gameObject.activeSelf == hide || scaffold.gameObject.activeSelf == hide)
                 {
@@ -211,7 +208,8 @@ namespace Wasteland
             if (!done)
             {
                 float f = Building.BuildFraction.ToFloat();
-                scaffold.localScale = new Vector3(1f, Mathf.Lerp(0.15f, 1f, f), 1f);
+                blueprint.SetProgress(f);
+                blueprint.Tick(Time.deltaTime);
                 return;
             }
 
@@ -226,7 +224,7 @@ namespace Wasteland
             if (nitrousPlant != null) nitrousPlant.Tick(Time.deltaTime);
             if (runGunLab != null) runGunLab.Tick(Time.deltaTime);
             if (ballisticsLab != null) ballisticsLab.Tick(Time.deltaTime);
-            if (concussiveLab != null) concussiveLab.Tick(Time.deltaTime);
+            if (napalmWorks != null) napalmWorks.Tick(Time.deltaTime);
             if (resistancesLab != null) resistancesLab.Tick(Time.deltaTime);
             if (repairBay != null) repairBay.Tick(Time.deltaTime, Building.TargetId != 0);
             if (armored != null) armored.Tick(Time.deltaTime, Building.Queue.Count > 0 && Building.HeadPaid);

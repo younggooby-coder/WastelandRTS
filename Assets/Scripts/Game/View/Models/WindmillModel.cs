@@ -17,6 +17,7 @@ namespace Wasteland
 
         public static WindmillModel Build(Transform f, float w, float d, Color team)
         {
+            if (ImportedModel.Available("Windmill")) return BuildImported(f, w, d, team);
             var m = new WindmillModel();
             float hw = w / 2f, hd = d / 2f;
             Color rust = Rust, patch = new Color(0.5f, 0.33f, 0.2f);
@@ -147,13 +148,31 @@ namespace Wasteland
             return m;
         }
 
+        /// <summary>
+        /// The Blender windmill (Art/Windmill.blend): the same lattice tower, three-blade rotor and battery shack, in
+        /// detail. "Rotor" spins about the nacelle axis; the red warning light blinks.
+        /// </summary>
+        static WindmillModel BuildImported(Transform f, float w, float d, Color team)
+        {
+            var m = new WindmillModel();
+            float k = Mathf.Min(w, d) / 2f;   // modelled 2 x 2 units; scaled to the footprint
+            var root = ImportedModel.Spawn("Windmill", f, k, 180f);
+            var pivot = ImportedModel.FindDeep(root, "WM_Rotor");
+            m.rotor = ImportedModel.Regroup(pivot, f, "Rotor");
+            ImportedModel.Finish("Windmill", team, new[] { root, m.rotor }, "WM_Warning");
+            var warn = ImportedModel.FindDeep(root, "WM_Warning");
+            m.warning = warn != null ? warn.GetComponent<Renderer>() : null;
+            m.LampPos = new Vector3(-0.7f, 0.9f, -0.75f) * k;
+            return m;
+        }
+
         public void Tick(float dt)
         {
             time += dt;
             float speed = 110f + 35f * Mathf.Sin(time * 0.35f) * Mathf.Sin(time * 0.13f + 1f);
             rotor.Rotate(0f, 0f, speed * dt, Space.Self);
             bool on = (time % 1.6f) < 0.3f;
-            if (warning.enabled != on) warning.enabled = on;
+            if (warning != null && warning.enabled != on) warning.enabled = on;
         }
 
         /// <summary>For preview pictures.</summary>

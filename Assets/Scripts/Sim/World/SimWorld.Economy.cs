@@ -149,16 +149,17 @@ namespace Wasteland.Sim
             var wreck = Data.Source("wreck");
             var ruin = Data.Sources.Find(x => x.Key == "ruin");
             var deposit = Data.Source("gas_deposit");
-            var iron = Data.Sources.Find(x => x.Key == "iron_site");
+            var sulfur = Data.Sources.Find(x => x.Key == "sulfur_site");
             var rad = Data.Sources.Find(x => x.Key == "radioactive_site");
             for (int i = 0; i < Map.Ruins.Count; i++)
             {
                 var r = Map.Ruins[i];
-                if (r.Kind == RuinKind.Wreck) AddNode(wreck, r.X, r.Y, r.W, r.H, r.StartField ? wreck.StartAmountFor(r.Roll) : wreck.AmountFor(r.Roll), i);
+                if (r.Kind == RuinKind.Wreck)
+                    AddNode(wreck, r.X, r.Y, r.W, r.H, (r.StartField ? wreck.StartAmountFor(r.Roll) : wreck.AmountFor(r.Roll)) * (r.W * r.H > 1 ? 2 : 1), i); // a bus holds double
                 else if (r.Kind == RuinKind.Building && ruin != null)
                     AddNode(ruin, r.X, r.Y, r.W, r.H, ruin.PerTile ? ruin.BaseAmount + ruin.Amount * r.W * r.H : ruin.Amount, i); // salvageable
                 else if (r.Kind == RuinKind.GasDeposit) AddNode(deposit, r.X, r.Y, r.W, r.H, deposit.Amount, i);
-                else if (r.Kind == RuinKind.IronSite && iron != null) AddNode(iron, r.X, r.Y, r.W, r.H, iron.Amount, i);
+                else if (r.Kind == RuinKind.SulfurSite && sulfur != null) AddNode(sulfur, r.X, r.Y, r.W, r.H, sulfur.Amount, i);
                 else if (r.Kind == RuinKind.RadioactiveSite && rad != null) AddNode(rad, r.X, r.Y, r.W, r.H, rad.Amount, i);
             }
         }
@@ -185,13 +186,8 @@ namespace Wasteland.Sim
                 Map.ClearOpaque(node.X, node.Y, node.Width, node.Height);
         }
 
-        /// <summary>Point-mirror of a tile rectangle into player 1's corner.</summary>
-        void MirrorRect(int player, ref int x, ref int y, int w, int h)
-        {
-            if (player == 0) return;
-            x = Map.Width - x - w;
-            y = Map.Height - y - h;
-        }
+        /// <summary>A rectangle in player 0's corner layout, moved into this player's base (see MapGrid.Bases).</summary>
+        void MirrorRect(int player, ref int x, ref int y, int w, int h) => Map.ToBase(player, ref x, ref y, w, h);
 
         void SetUpBases()
         {
@@ -247,6 +243,9 @@ namespace Wasteland.Sim
 
         // ---------- Buildings ----------
 
+        /// <summary>Share of full health a freshly placed blueprint has; the rest comes as it's built.</summary>
+        static readonly Fix SiteStartHp = Fix.Ratio(1, 10);
+
         SimBuilding CreateBuilding(int owner, BuildingArchetype type, int x, int y, bool complete)
         {
             var b = new SimBuilding(nextEntityId++, owner, type, x, y);
@@ -257,6 +256,7 @@ namespace Wasteland.Sim
                 b.BuildProgress = type.BuildTime;
                 b.Paid = true;
             }
+            else if (type.BuildTime > Fix.Zero) b.Hp = type.Hp * SiteStartHp; // a blueprint: girders only, easy to knock down
             buildings.Add(b);
             buildingsById.Add(b.Id, b);
             // A gate doesn't block its owner: it's a gate on the map instead (everyone else is blocked).
@@ -266,13 +266,14 @@ namespace Wasteland.Sim
                 for (int j = y; j < y + type.Height; j++)
                 {
                     buildingAt[j * Map.Width + i] = b.Id;
-                    if (!type.Gate) LayFinishedPipe(j * Map.Width + i); // pipe under the footprint, left behind if it's destroyed
+                    if (!type.Gate && complete) LayFinishedPipe(j * Map.Width + i); // pipe under the footprint, left behind if it's destroyed
+                                                                                    // (a blueprint gets it when work starts: LayFootprintPipe)
                 }
             PipeVersion++;
 
             if (type.BuiltOn != null)
             {
-                var node = NodeAt(x, y);
+                var node = SiteUnder(type, x, y);
                 if (node != null) node.OccupiedBy = b.Id;
             }
             networksDirty = true;
@@ -291,11 +292,7 @@ namespace Wasteland.Sim
             if (x < 1 || y < 1 || x + type.Width > Map.Width - 1 || y + type.Height > Map.Height - 1) return false;
             if (type.Requires != null && !HasFinished(player, type.Requires)) return false;
 
-            if (type.BuiltOn != null)
-            {
-                var node = NodeAt(x, y);
-                if (node == null || node.Type != type.BuiltOn || node.X != x || node.Y != y || node.OccupiedBy != 0) return false;
-            }
+            if (type.BuiltOn != null && SiteUnder(type, x, y) == null) return false;
 
             for (int i = x; i < x + type.Width; i++)
             {
@@ -303,6 +300,7 @@ namespace Wasteland.Sim
                 {
                     int t = j * Map.Width + i;
                     if (Map.IsBlocked(i, j) || buildingAt[t] != 0) return false;                       // (a gate isn't 'blocked')
+                    if (Map.IsCut(i, j)) return false;                                                  // nothing is built on a steep road's slope
                     if (pipeOwner[t] >= 0 && !PipeFinishedAt(t)) return false;                         // finished pipe is fine to build on
                     if (wallOwner[t] >= 0 || (roadOwner[t] >= 0 && !RoadFinished(t))) return false;   // walls, or road being laid
                     if (type.BuiltOn == null && NodeBlocksConstruction(i, j)) return false;
@@ -312,9 +310,29 @@ namespace Wasteland.Sim
         }
 
         /// <summary>
+        /// The free source a site building at (x, y) would stand on: exactly one of its kind, wholly inside the
+        /// footprint (a 1x1 sulfur site can be under any tile of a lab; a 3x3 gas deposit only exactly under a
+        /// refinery), and no other source under the footprint at all. Null if there isn't one.
+        /// </summary>
+        ResourceNode SiteUnder(BuildingArchetype type, int x, int y)
+        {
+            ResourceNode site = null;
+            for (int i = x; i < x + type.Width; i++)
+                for (int j = y; j < y + type.Height; j++)
+                {
+                    var n = NodeAt(i, j);
+                    if (n == null || n == site) continue;
+                    if (site != null || n.Type != type.BuiltOn || n.OccupiedBy != 0) return null;
+                    if (n.X < x || n.Y < y || n.X + n.Width > x + type.Width || n.Y + n.Height > y + type.Height) return null;
+                    site = n;
+                }
+            return site;
+        }
+
+        /// <summary>
         /// The ring of tiles around a footprint (corners included) has no building in it, so there's always at
         /// least a pipe's width between buildings and units can get out of any factory. Ordinary buildings also
-        /// keep that tile clear of extraction spots (gas deposits, iron sites), so nobody walls off a spot their
+        /// keep that tile clear of extraction spots (gas deposits, sulfur sites), so nobody walls off a spot their
         /// own refinery or upgrade needs. Pipes, wrecks and units in the ring are fine.
         /// </summary>
         bool HasGap(BuildingArchetype type, int x, int y)
@@ -332,7 +350,7 @@ namespace Wasteland.Sim
             return true;
         }
 
-        /// <summary>A source that some building is built on top of (gas deposit, iron site), as opposed to a wreck.</summary>
+        /// <summary>A source that some building is built on top of (gas deposit, sulfur site), as opposed to a wreck.</summary>
         bool IsBuildSite(SourceType source)
         {
             foreach (var b in Data.Buildings) if (b.BuiltOn == source) return true;
@@ -370,6 +388,7 @@ namespace Wasteland.Sim
                 if (Players[c.Player].CheatFree || PayForConstruction(c.Player, b.Type.Cost, b.Center))
                 {
                     b.Paid = true;
+                    LayFootprintPipe(b);
                     b.BuildProgress = b.Type.BuildTime;
                     b.IsComplete = true;
                     Players[c.Player].BuildingsCompleted++;
@@ -565,6 +584,65 @@ namespace Wasteland.Sim
             return true;
         }
 
+        // ---------- Research ----------
+
+        /// <summary>Finished research, by player (HUD, rules).</summary>
+        public bool HasResearched(int player, ResearchType r) => r != null && player >= 0 && player < PlayerCount && Players[player].Researched[r.Index];
+
+        /// <summary>Whether any finished research of this player's lets roads climb hills.</summary>
+        public bool CanBuildSteepRoads(int player)
+        {
+            if (player < 0 || player >= PlayerCount) return false;
+            foreach (var r in Data.Research) if (r.SteepRoads && Players[player].Researched[r.Index]) return true;
+            return false;
+        }
+
+        /// <summary>Where this player is researching something right now, or null.</summary>
+        public SimBuilding ResearchingAt(int player, ResearchType r)
+        {
+            foreach (var b in buildings) if (b.Owner == player && b.Researching == r) return b;
+            return null;
+        }
+
+        public struct ResearchEvent { public int Tick, Player, Research; }
+
+        /// <summary>Research finished lately (for the HUD's note and sound).</summary>
+        public readonly List<ResearchEvent> RecentResearch = new List<ResearchEvent>();
+
+        /// <summary>
+        /// Starts a research at a building that offers it (paid up front from its network), or cancels the one under
+        /// way there (Param 0, refunded). One at a time per building; each research once per player.
+        /// </summary>
+        void Research(SimCommand c)
+        {
+            if (!buildingsById.TryGetValue(c.TargetId, out var b) || b.Owner != c.Player || !b.IsComplete) return;
+            var net = NetworkOf(b);
+            if (c.Param == 0)
+            {
+                if (b.Researching == null) return;
+                if (!Players[c.Player].CheatFree && net != null && net.Depositories.Count > 0)
+                {
+                    net.Refund(b.Researching.Cost);
+                    for (int r = 0; r < b.Researching.Cost.Amounts.Length; r++) Players[c.Player].Spent[r] -= b.Researching.Cost[r];
+                }
+                b.Researching = null;
+                b.ResearchProgress = Fix.Zero;
+                return;
+            }
+            int index = c.Param - 1;
+            if (index < 0 || index >= Data.Research.Count || b.Researching != null) return;
+            var research = Data.Research[index];
+            if (!b.Type.Researches.Contains(research) || Players[c.Player].Researched[index] || ResearchingAt(c.Player, research) != null) return;
+            if (!Players[c.Player].CheatFree)
+            {
+                if (net == null || net.Depositories.Count == 0 || !net.CanAfford(research.Cost)) return;
+                net.Pay(research.Cost);
+                for (int r = 0; r < research.Cost.Amounts.Length; r++) Players[c.Player].Spent[r] += research.Cost[r];
+            }
+            b.Researching = research;
+            b.ResearchProgress = Fix.Zero;
+        }
+
         /// <summary>
         /// What the player still owes: queued units that haven't started, and building sites that haven't been
         /// paid for yet (for the HUD's "after the queue" preview).
@@ -616,6 +694,18 @@ namespace Wasteland.Sim
                     }
                 }
 
+                if (b.Researching != null)
+                {
+                    b.ResearchProgress += instant ? b.Researching.Time : TickDuration * power;
+                    if (b.ResearchProgress >= b.Researching.Time)
+                    {
+                        Players[b.Owner].Researched[b.Researching.Index] = true;
+                        RecentResearch.Add(new ResearchEvent { Tick = Tick, Player = b.Owner, Research = b.Researching.Index });
+                        b.Researching = null;
+                        b.ResearchProgress = Fix.Zero;
+                    }
+                }
+
                 if (b.Type.Produces != null)
                 {
                     var net = NetworkOf(b);
@@ -663,6 +753,7 @@ namespace Wasteland.Sim
             if (!Pathfinder.NearestWalkable(tx, ty, out int sx, out int sy, b.Owner)) return;
 
             var unit = SpawnUnit(b.Owner, type, Map.TileCenter(sx, sy));
+            unit.TrainedAt = b.Id;
             Players[b.Owner].UnitsTrained++;
             var home = NetworkOf(b);
             if (home != null) TakeUpgrades(unit, home); // new units roll out with every upgrade on the network
@@ -698,6 +789,131 @@ namespace Wasteland.Sim
         }
 
         /// <summary>
+        /// The tiles of a line that may run diagonally: straight along the longer axis first, then diagonally (each
+        /// step one tile in x and y) to the end - or, with diagonalFirst, the diagonal leg first. A line drawn at 45
+        /// degrees is all diagonal; one along an axis is all straight. Corner-to-corner steps are joined (LinkDiagonals).
+        /// </summary>
+        public static List<int> DiagonalPath(MapGrid map, int x1, int y1, int x2, int y2, bool diagonalFirst)
+        {
+            var tiles = new List<int>();
+            int x = x1, y = y1;
+            tiles.Add(y * map.Width + x);
+            int sx = x2 > x1 ? 1 : x2 < x1 ? -1 : 0, sy = y2 > y1 ? 1 : y2 < y1 ? -1 : 0;
+            int ax = x2 > x1 ? x2 - x1 : x1 - x2, ay = y2 > y1 ? y2 - y1 : y1 - y2;
+            int diag = ax < ay ? ax : ay, straight = (ax > ay ? ax : ay) - diag;
+            bool alongX = ax > ay;
+            for (int leg = 0; leg < 2; leg++)
+            {
+                bool diagonalLeg = (leg == 0) == diagonalFirst;
+                int n = diagonalLeg ? diag : straight;
+                for (int i = 0; i < n; i++)
+                {
+                    if (diagonalLeg) { x += sx; y += sy; }
+                    else if (alongX) x += sx;
+                    else y += sy;
+                    tiles.Add(y * map.Width + x);
+                }
+            }
+            return tiles;
+        }
+
+        /// <summary>Whether a pipe being laid by this player may pass through tile t (same rules as CheckPipe).</summary>
+        bool PipeMayPass(int player, int t)
+        {
+            if (pipeOwner[t] == player || PipeFinishedAt(t)) return true;   // runs along any finished pipe, or our own ordered one
+            int bid = buildingAt[t];
+            if (bid != 0) return buildingsById.TryGetValue(bid, out var b) && b.Owner == player;
+            int tx = t % Map.Width, ty = t / Map.Width;
+            return pipeOwner[t] < 0 && wallOwner[t] < 0 && !Map.IsBlocked(tx, ty) && !NodeBlocksConstruction(tx, ty);
+        }
+
+        /// <summary>
+        /// The pipe from (x1,y1) to (x2,y2) for the pipe tool: the straight-then-45-degree line when nothing's in the way,
+        /// otherwise the shortest way round whatever is (8 directions, never squeezing between two blocked corners,
+        /// with a small cost per turn so it runs in straight stretches). Integer costs and a fixed tie-break, so every
+        /// machine finds the same route. Null if there's no way within 200 tiles.
+        /// </summary>
+        public List<int> RoutePipe(int player, int x1, int y1, int x2, int y2)
+        {
+            if (!Map.InBounds(x1, y1) || !Map.InBounds(x2, y2)) return null;
+            int w = Map.Width, h = Map.Height, start = y1 * w + x1, goal = y2 * w + x2;
+            if (!PipeMayPass(player, start) || !PipeMayPass(player, goal)) return null;
+            var straight = DiagonalPath(Map, x1, y1, x2, y2, false);
+            bool clear = straight.Count <= 200;
+            for (int i = 0; i < straight.Count && clear; i++) if (!PipeMayPass(player, straight[i])) clear = false;
+            if (clear) return straight;
+
+            const int Straight = 10, Diagonal = 14, Turn = 3, NoDir = 8, MaxExpanded = 120000;
+            int states = w * h * 9;
+            var g = new int[states];
+            var from = new int[states];
+            for (int i = 0; i < states; i++) g[i] = int.MaxValue;
+            var heap = new List<long>();
+            System.Func<int, int> heuristic = t =>
+            {
+                int dx = t % w - x2, dy = t / w - y2;
+                if (dx < 0) dx = -dx; if (dy < 0) dy = -dy;
+                return dx > dy ? Diagonal * dy + Straight * (dx - dy) : Diagonal * dx + Straight * (dy - dx);
+            };
+            System.Action<long> push = key =>
+            {
+                heap.Add(key);
+                for (int i = heap.Count - 1; i > 0;) { int p = (i - 1) / 2; if (heap[p] <= heap[i]) break; long tmp = heap[p]; heap[p] = heap[i]; heap[i] = tmp; i = p; }
+            };
+            System.Func<long> pop = () =>
+            {
+                long top = heap[0]; int last = heap.Count - 1;
+                heap[0] = heap[last]; heap.RemoveAt(last);
+                for (int i = 0; ;)
+                {
+                    int l = i * 2 + 1, r = l + 1, m = i;
+                    if (l < heap.Count && heap[l] < heap[m]) m = l;
+                    if (r < heap.Count && heap[r] < heap[m]) m = r;
+                    if (m == i) break;
+                    long tmp = heap[m]; heap[m] = heap[i]; heap[i] = tmp; i = m;
+                }
+                return top;
+            };
+            int s0 = start * 9 + NoDir;
+            g[s0] = 0; from[s0] = -1;
+            push(((long)heuristic(start) << 32) | (uint)s0);
+            int found = -1, expanded = 0;
+            while (heap.Count > 0 && expanded < MaxExpanded)
+            {
+                long key = pop();
+                int state = (int)(key & 0xffffffff), t = state / 9, dir = state % 9;
+                int f = (int)(key >> 32);
+                if (f - heuristic(t) > g[state]) continue;   // stale entry
+                expanded++;
+                if (t == goal) { found = state; break; }
+                int x = t % w, y = t / w;
+                for (int d = 0; d < 8; d++)
+                {
+                    int nx = x + FlowField.DX[d], ny = y + FlowField.DY[d];
+                    if (!Map.InBounds(nx, ny)) continue;
+                    int n = ny * w + nx;
+                    if (!PipeMayPass(player, n)) continue;
+                    if (d >= 4 && (!PipeMayPass(player, y * w + nx) || !PipeMayPass(player, ny * w + x))) continue; // no corner squeezing
+                    int cost = g[state] + (d < 4 ? Straight : Diagonal) + (dir != NoDir && dir != d ? Turn : 0);
+                    int ns = n * 9 + d;
+                    if (cost >= g[ns]) continue;
+                    g[ns] = cost; from[ns] = state;
+                    push(((long)(cost + heuristic(n)) << 32) | (uint)ns);
+                }
+            }
+            if (found < 0) return null;
+            var path = new List<int>();
+            for (int st = found; st >= 0; st = from[st]) path.Add(st / 9);
+            path.Reverse();
+            return path.Count <= 200 ? path : null;
+        }
+
+        /// <summary>The line a pipe / road / wall command lays: L-shaped (Param bit 0 = vertical leg first), or with
+        /// Param bit 3 set, the diagonal kind (bit 0 = diagonal leg first).</summary>
+        public static List<int> LinePath(MapGrid map, int x1, int y1, int x2, int y2, int param) =>
+            (param & 8) != 0 ? DiagonalPath(map, x1, y1, x2, y2, (param & 1) == 1) : PipePath(map, x1, y1, x2, y2, (param & 1) == 1);
+
+        /// <summary>
         /// Checks a pipe route: how many new tiles it needs, and whether it's allowed. Tiles that are already
         /// your pipe or your building are skipped (the pipe runs through them); anything else blocked stops it.
         /// </summary>
@@ -724,7 +940,10 @@ namespace Wasteland.Sim
             // Param: bit 0 = vertical leg first; bits 1-2 = what to lay (0 pipe, 1 road, 2 wall).
             var kind = (LineKind)((c.Param >> 1) & 3);
             if (kind > LineKind.Wall) return;
-            var path = PipePath(Map, c.TileX, c.TileY, c.TileX2, c.TileY2, (c.Param & 1) == 1);
+            // Param bit 4: a pipe routed round obstacles (the pipe tool), worked out here the same way on every machine.
+            var path = (c.Param & 16) != 0 && kind == LineKind.Pipe ? RoutePipe(c.Player, c.TileX, c.TileY, c.TileX2, c.TileY2)
+                                                                     : LinePath(Map, c.TileX, c.TileY, c.TileX2, c.TileY2, c.Param);
+            if (path == null) return;
             if (kind == LineKind.Wall && path.Count <= 200) path = TrimWallPath(c.Player, path); // build what can be built
             if (!CheckLine(kind, c.Player, path, out int newTiles)) return;
 
@@ -733,6 +952,7 @@ namespace Wasteland.Sim
             if (!PayForConstruction(c.Player, cost, site)) return;
 
             var job = CreateLineJob(kind, c.Player, path);
+            LinkDiagonals(kind, path);   // corner-to-corner steps join up (a diagonal line)
 
             // Debug instant build: every tile done now (walls still take their scrap from the network unless free).
             if (Players[c.Player].CheatInstantBuild)
@@ -817,8 +1037,10 @@ namespace Wasteland.Sim
                         net.Buildings.Add(b);
                     }
                     int x = t % w, y = t / w;
-                    for (int d = 0; d < 4; d++)
+                    for (int d = 0; d < 8; d++)
                     {
+                        // Edges always; corners only along a pipe laid diagonally, between two finished pipe tiles.
+                        if (d >= 4 && ((pipeDiag[t] & (1 << (d - 4))) == 0 || !PipeFinishedAt(t))) continue;
                         int nx = x + FlowField.DX[d], ny = y + FlowField.DY[d];
                         if (!Map.InBounds(nx, ny)) continue;
                         int n = ny * w + nx;
@@ -837,12 +1059,129 @@ namespace Wasteland.Sim
                     if (b.IsComplete)
                         foreach (var up in b.Type.Grants)
                         {
-                            if (net.UpgradeLevels == null) net.UpgradeLevels = new int[Data.Upgrades.Count];
-                            if (up.Stackable || net.UpgradeLevels[up.Index] == 0) net.UpgradeLevels[up.Index]++;
+                            if (net.OwnUpgradeLevels == null) net.OwnUpgradeLevels = new int[Data.Upgrades.Count];
+                            if (up.Stackable || net.OwnUpgradeLevels[up.Index] == 0) net.OwnUpgradeLevels[up.Index]++;
                         }
                 }
             }
+            LinkAlliedNetworks();
         }
+
+        // ---------- Allies ----------
+
+        /// <summary>
+        /// Teammates' networks link where they share pipe (pipes carry for anyone). Linked networks, directly or
+        /// through a chain, share upgrades: each gets the sum of the group's stackable levels and any non-stacking
+        /// upgrade anyone in the group has. Resources stay in each player's own stores (see SendResources).
+        /// </summary>
+        void LinkAlliedNetworks()
+        {
+            int n = networks.Count;
+            var parent = new int[n];
+            for (int i = 0; i < n; i++) parent[i] = i;
+            System.Func<int, int> find = null;
+            find = i => { while (parent[i] != i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+
+            bool anyLink = false;
+            if (n > 1 && HasAnyTeams())
+            {
+                // Pipes are neutral: a pipe run touching two players' buildings is part of both their networks. Two
+                // teammates' networks that reach the same tile are linked.
+                int size = Map.Width * Map.Height;
+                var here = new int[PlayerCount];
+                for (int t = 0; t < size; t++)
+                {
+                    int count = 0;
+                    for (int p = 0; p < PlayerCount; p++)
+                    {
+                        int id = tileNetwork[p][t];
+                        if (id == 0) continue;
+                        for (int k = 0; k < count; k++)
+                        {
+                            int other = here[k];
+                            if (!AreAllies(networks[other - 1].Owner, p)) continue;
+                            int ra = find(id - 1), rb = find(other - 1);
+                            if (ra != rb) { if (ra < rb) parent[rb] = ra; else parent[ra] = rb; anyLink = true; }
+                        }
+                        here[count++] = id;
+                    }
+                }
+            }
+
+            foreach (var net in networks)
+            {
+                net.Allies.Clear();
+                net.UpgradeLevels = net.OwnUpgradeLevels == null ? null : (int[])net.OwnUpgradeLevels.Clone();
+            }
+            if (!anyLink) return;
+
+            for (int i = 0; i < n; i++)
+            {
+                var net = networks[i];
+                int root = find(i);
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == i || find(j) != root) continue;
+                    var other = networks[j];
+                    net.Allies.Add(other);
+                    if (other.OwnUpgradeLevels == null) continue;
+                    if (net.UpgradeLevels == null) net.UpgradeLevels = new int[Data.Upgrades.Count];
+                    foreach (var up in Data.Upgrades)
+                    {
+                        int theirs = other.OwnUpgradeLevels[up.Index];
+                        if (up.Stackable) net.UpgradeLevels[up.Index] += theirs;
+                        else if (theirs > net.UpgradeLevels[up.Index]) net.UpgradeLevels[up.Index] = theirs;
+                    }
+                }
+            }
+        }
+
+        bool HasAnyTeams()
+        {
+            for (int a = 0; a < PlayerCount; a++)
+                for (int b = a + 1; b < PlayerCount; b++)
+                    if (AreAllies(a, b)) return true;
+            return false;
+        }
+
+        /// <summary>The networks of a teammate's that this network is piped to (empty if none).</summary>
+        public IEnumerable<PowerNetwork> LinkedNetworksOf(PowerNetwork net, int player)
+        {
+            foreach (var other in net.Allies) if (other.Owner == player) yield return other;
+        }
+
+        /// <summary>
+        /// Moves resources from the sender's network (the one holding TargetId) into the teammate's first network (by id)
+        /// that is piped to it and has a depository. Sends what's there if the sender has less than asked.
+        /// </summary>
+        void SendResources(SimCommand c)
+        {
+            if (c.TileX < 0 || c.TileX >= PlayerCount || c.TileX == c.Player || !AreAllies(c.Player, c.TileX)) return;
+            if (c.Param < 0 || c.Param >= Data.Resources.Count || c.TileY <= 0) return;
+            if (!buildingsById.TryGetValue(c.TargetId, out var b) || b.Owner != c.Player) return;
+            if (networksDirty) RebuildNetworks();
+            var from = NetworkOf(b);
+            if (from == null || from.Depositories.Count == 0) return;
+            PowerNetwork to = null;
+            foreach (var other in LinkedNetworksOf(from, c.TileX)) if (other.Depositories.Count > 0) { to = other; break; }
+            if (to == null) return;
+
+            int left = c.TileY < from.Stock(c.Param) ? c.TileY : from.Stock(c.Param);
+            int sent = left;
+            foreach (var d in from.Depositories)
+            {
+                if (left <= 0) break;
+                int take = d.Store[c.Param] < left ? d.Store[c.Param] : left;
+                d.Store[c.Param] -= take;
+                left -= take;
+            }
+            to.Depositories[0].Store[c.Param] += sent;
+            if (sent > 0) RecentTransfers.Add(new TransferEvent { Tick = Tick, From = c.Player, To = c.TileX, Resource = c.Param, Amount = sent });
+        }
+
+        /// <summary>Resources sent between teammates lately (for the HUD's "received" notes).</summary>
+        public readonly List<TransferEvent> RecentTransfers = new List<TransferEvent>();
+        public struct TransferEvent { public int Tick, From, To, Resource, Amount; }
 
         // ---------- Upgrades ----------
 
@@ -870,13 +1209,18 @@ namespace Wasteland.Sim
                 {
                     if (u.Owner != b.Owner || !u.IsAlive) continue;
                     if (FixVec2.SqrDistance(u.Position, b.Center) > reach2) continue;
-                    if (TakeUpgrades(u, net)) RecentUpgrades.Add(new UpgradeEvent { Tick = Tick, UnitId = u.Id });
+                    gainedNames.Clear();
+                    if (TakeUpgrades(u, net, gainedNames))
+                        RecentUpgrades.Add(new UpgradeEvent { Tick = Tick, UnitId = u.Id, SourceId = b.Id, Gained = string.Join(", ", gainedNames) });
                 }
             }
         }
 
-        /// <summary>Raises the unit's upgrade levels to the network's. True if anything went up.</summary>
-        bool TakeUpgrades(SimUnit u, PowerNetwork net)
+        readonly List<string> gainedNames = new List<string>();
+
+        /// <summary>Raises the unit's upgrade levels to the network's. True if anything went up. names (optional) gets
+        /// the names of the gained upgrades that actually do something for this unit (looks only).</summary>
+        bool TakeUpgrades(SimUnit u, PowerNetwork net, List<string> names = null)
         {
             if (net.UpgradeLevels == null) return false;
             bool gained = false;
@@ -887,6 +1231,10 @@ namespace Wasteland.Sim
                 if (u.UpgradeLevels == null) u.UpgradeLevels = new int[Data.Upgrades.Count];
                 u.UpgradeLevels[i] = net.UpgradeLevels[i];
                 gained = true;
+                var up = Data.Upgrades[i];
+                bool useful = up.AppliesToWeapon(u.Type) && (u.Type.HasWeapon || (!up.FireWhileMoving && up.DamagePerLevel == Fix.Zero && up.RangePerLevel == Fix.Zero));
+                if (names != null && useful)
+                    names.Add(up.Stackable && u.UpgradeLevels[i] > 1 ? up.Name + " " + u.UpgradeLevels[i] : up.Name);
             }
             return gained;
         }
@@ -975,7 +1323,8 @@ namespace Wasteland.Sim
         }
 
         /// <summary>A unit just picked up upgrades at a Command HQ or Repair Bay (for the view: a little flash).</summary>
-        public struct UpgradeEvent { public int Tick, UnitId; }
+        /// <summary>A unit picked up upgrades: from which building, and which ones (names, for the view).</summary>
+        public struct UpgradeEvent { public int Tick, UnitId, SourceId; public string Gained; }
         public readonly List<UpgradeEvent> RecentUpgrades = new List<UpgradeEvent>();
 
         /// <summary>This unit's speed after its upgrades (e.g. Nitrous).</summary>
@@ -1240,9 +1589,18 @@ namespace Wasteland.Sim
                         if (!rest.IsFree && !PayForConstruction(b.Owner, rest, b.Center) && !PayFromOwnStore(b)) return;
                     }
                     b.Paid = true;
+                    LayFootprintPipe(b);   // work has started: the pipe goes in under the footprint
                 }
 
+                Fix before = b.BuildProgress;
                 b.BuildProgress += unit.Type.BuildRate * TickDuration;
+                if (b.BuildProgress > b.Type.BuildTime) b.BuildProgress = b.Type.BuildTime;
+                // A blueprint starts flimsy and gains the rest of its health as it goes up (damage taken stays taken).
+                if (b.Type.BuildTime > Fix.Zero)
+                {
+                    b.Hp += b.Type.Hp * (Fix.One - SiteStartHp) * (b.BuildProgress - before) / b.Type.BuildTime;
+                    if (b.Hp > b.Type.Hp) b.Hp = b.Type.Hp;
+                }
                 if (b.BuildProgress >= b.Type.BuildTime)
                 {
                     b.BuildProgress = b.Type.BuildTime;
@@ -1274,6 +1632,18 @@ namespace Wasteland.Sim
                 Fix d = FixVec2.SqrDistance(unit.Position, Map.TileCenter(t % Map.Width, t / Map.Width));
                 if (d < bestDistance) { bestDistance = d; best = i; }
             }
+            // Steep roads climb from the open end: a hill tile can only be worked from an open tile beside it, so
+            // prefer the nearest tile that has one (the next step up the slope).
+            int reachable = -1;
+            Fix reachableDistance = Fix.MaxValue;
+            for (int i = 0; i < job.Tiles.Count; i++)
+            {
+                int t = job.Tiles[i], x = t % Map.Width, y = t / Map.Width;
+                if (Map.IsBlocked(x, y) && !OpenBeside(x, y)) continue;
+                Fix d = FixVec2.SqrDistance(unit.Position, Map.TileCenter(x, y));
+                if (d < reachableDistance) { reachableDistance = d; reachable = i; }
+            }
+            if (reachable >= 0) best = reachable;
             int tile = job.Tiles[best];
             int tx = tile % Map.Width, ty = tile / Map.Width;
 
@@ -1310,6 +1680,10 @@ namespace Wasteland.Sim
             pipeJobs.Remove(job);
             return PipeWork.JobFinished;
         }
+
+        /// <summary>Whether a ground unit could stand next to this tile (one of its four neighbours is open).</summary>
+        bool OpenBeside(int x, int y) =>
+            !Map.IsBlocked(x + 1, y) || !Map.IsBlocked(x - 1, y) || !Map.IsBlocked(x, y + 1) || !Map.IsBlocked(x, y - 1);
 
         /// <summary>
         /// Nearest finished depository of the unit's owner that takes this resource (ties: lower id). With none left
@@ -1424,8 +1798,42 @@ namespace Wasteland.Sim
         void CancelBuild(SimCommand c)
         {
             if (!buildingsById.TryGetValue(c.TargetId, out var b) || b.Owner != c.Player || b.IsComplete) return;
+            bool started = b.Paid;
             RemoveBuilding(b, true);   // first, so its tiles are free for any scrap dropped there
             ReturnSiteResources(b, true);
+            // Never started: its pipe to the network that isn't laid yet is called off too (what's already laid stays).
+            if (!started && b.PipeJobId != 0) CancelUnlaidPipe(FindPipeJob(b.PipeJobId));
+        }
+
+        /// <summary>A blueprint's construction has begun: pipe goes in under its footprint (left behind if it's destroyed).</summary>
+        void LayFootprintPipe(SimBuilding b)
+        {
+            if (b.Type.Gate) return;
+            for (int i = b.X; i < b.X + b.Width; i++)
+                for (int j = b.Y; j < b.Y + b.Height; j++)
+                {
+                    int t = j * Map.Width + i;
+                    if (!PipeFinishedAt(t)) LayFinishedPipe(t);
+                }
+            networksDirty = true;
+            PipeVersion++;
+        }
+
+        /// <summary>Drops the unfinished tiles of a pipe job (ordered, not laid) and the job itself.</summary>
+        void CancelUnlaidPipe(PipeJob job)
+        {
+            if (job == null) return;
+            foreach (int t in job.Tiles)
+            {
+                if (PipeFinishedAt(t)) continue;
+                UnlinkDiagonals(LineKind.Pipe, t);
+                pipeOwner[t] = -1;
+                pipeProgress[t] = Fix.Zero;
+            }
+            job.Tiles.Clear();
+            pipeJobs.Remove(job);
+            networksDirty = true;
+            PipeVersion++;
         }
 
         /// <summary>

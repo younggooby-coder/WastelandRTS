@@ -65,6 +65,8 @@ namespace Wasteland.Sim
         public Fix SalvageFraction;  // of scrap cost, left as a salvage pile on destruction
         public Fix IdleLeash;        // world units an idle unit will chase before returning
         public int PipeHp;
+        public Fix AimTime;          // seconds a unit must stand still before it can shoot (Run and gun units don't)
+        public Fix MovingAccuracy;   // share of shots that hit when fired on the move (Run and gun); 1 = no penalty
         public Fix RepairCost;       // fraction of a building's scrap cost that a full repair (empty to full) costs
     }
 
@@ -135,6 +137,8 @@ namespace Wasteland.Sim
         public Fix HealRate;            // heal_rate: hp per second it mends one nearby friendly unit (mechanics), on the move
         public Fix HealRange;           // heal_range: how close that unit must be
         public string WeaponType = "kinetic"; // damage type, e.g. kinetic (bullets), explosive; resisted per type
+        public List<string> UpgradedBy = new List<string>(); // upgraded_by = kinetic, fire: weapon upgrades it takes
+                                                              // (empty = those for its own weapon type)
         public readonly Dictionary<string, Fix> BonusVs = new Dictionary<string, Fix>();
         public readonly Dictionary<string, Fix> Resist = new Dictionary<string, Fix>(); // damage type -> fraction blocked
 
@@ -163,7 +167,24 @@ namespace Wasteland.Sim
         public Fix ResistPerLevel;            // resist = 0.08: takes 8% less damage per level (all damage types)
 
         /// <summary>Whether this upgrade's weapon bonuses apply to a unit of this type.</summary>
-        public bool AppliesToWeapon(UnitArchetype t) => AppliesTo == "all" || (t.HasWeapon && t.WeaponType == AppliesTo);
+        public bool AppliesToWeapon(UnitArchetype t) =>
+            AppliesTo == "all" || (t.HasWeapon && (t.UpgradedBy.Count > 0 ? t.UpgradedBy.Contains(AppliesTo) : t.WeaponType == AppliesTo));
+    }
+
+    /// <summary>
+    /// [research key]: a one-off technology a player buys at a building that offers it (researches = ...). Once
+    /// finished it counts for every building and unit that player has, for the rest of the match.
+    /// </summary>
+    public sealed class ResearchType
+    {
+        public int Index;                     // position among the [research] sections (0-based)
+        public string Key;
+        public string Name;
+        public string Description = "";
+        public ResourceCost Cost;
+        public Fix Time;                      // seconds at full power
+        public string Hotkey = "";
+        public bool SteepRoads;               // steep_roads = yes: roads can be laid up hills (they make a way up)
     }
 
     public sealed class BuildingArchetype
@@ -191,6 +212,7 @@ namespace Wasteland.Sim
         public Fix UpgradeDamage;           // fraction added to all your units' weapon damage (0.15 = +15%)
         public Fix UpgradeRange;            // world units added to all your units' weapon range
         public readonly List<UpgradeType> Grants = new List<UpgradeType>(); // grants = ...: upgrades its network hands out to units
+        public readonly List<ResearchType> Researches = new List<ResearchType>(); // researches = ...: technologies bought here
 
         public Fix Hp;
         public Fix Armor;
@@ -224,8 +246,8 @@ namespace Wasteland.Sim
         public int Refineries;
         public int FieldWrecks;
         public int ExpansionDeposits;
-        public int BaseIronSites;
-        public int ExpansionIronSites;
+        public int BaseSulfurSites;
+        public int ExpansionSulfurSites;
         public int BaseRadioactiveSites;
         public int ExpansionRadioactiveSites;
     }
@@ -244,6 +266,8 @@ namespace Wasteland.Sim
         public readonly List<UnitArchetype> Units = new List<UnitArchetype>();
         public readonly List<BuildingArchetype> Buildings = new List<BuildingArchetype>();
         public readonly List<UpgradeType> Upgrades = new List<UpgradeType>();
+        public readonly List<ResearchType> Research = new List<ResearchType>();
+        public ResearchType FindResearch(string key) => Research.Find(r => r.Key == key);
         public readonly StartSettings Start = new StartSettings();
         public readonly PipeSettings Pipes = new PipeSettings();
         public readonly RoadSettings Roads = new RoadSettings();
@@ -370,6 +394,7 @@ namespace Wasteland.Sim
                     u.WeaponRange = s.Number("weapon_range");
                     u.WeaponCooldown = s.Number("weapon_cooldown");
                     if (s.Values.ContainsKey("weapon_type")) u.WeaponType = s.Text("weapon_type").ToLowerInvariant();
+                    if (s.Values.ContainsKey("upgraded_by")) foreach (var t in s.List("upgraded_by")) u.UpgradedBy.Add(t.ToLowerInvariant());
                     if (s.Values.ContainsKey("projectile")) u.Projectile = s.Text("projectile").ToLowerInvariant();
                     u.Turret = s.Flag("turret", false);
                     if (s.Values.ContainsKey("bonus_vs"))
@@ -404,6 +429,20 @@ namespace Wasteland.Sim
                 if (s.Values.ContainsKey("range")) up.RangePerLevel = s.Number("range");
                 if (s.Values.ContainsKey("resist")) up.ResistPerLevel = s.Number("resist");
                 data.Upgrades.Add(up);
+            }
+
+            foreach (var s in sections.FindAll(x => x.Kind == "research"))
+            {
+                var r = new ResearchType
+                {
+                    Index = data.Research.Count, Key = s.Key, Name = s.Values.ContainsKey("name") ? s.Text("name") : s.Key,
+                    Cost = data.ParseCost(s, "cost"), Time = s.Values.ContainsKey("time") ? s.Number("time") : Fix.FromInt(60)
+                };
+                if (s.Values.ContainsKey("description")) r.Description = s.Text("description");
+                if (s.Values.ContainsKey("hotkey")) r.Hotkey = s.Text("hotkey").ToUpperInvariant();
+                r.SteepRoads = s.Flag("steep_roads", false);
+                if (r.Time <= Fix.Zero) throw new DataException(s.Line, s.Where + " time must be above 0");
+                data.Research.Add(r);
             }
 
             foreach (var s in sections.FindAll(x => x.Kind == "building"))
@@ -448,8 +487,8 @@ namespace Wasteland.Sim
                 {
                     b.BuiltOn = data.Sources.Find(x => x.Key == s.Text("built_on"));
                     if (b.BuiltOn == null) throw new DataException(s.Lines["built_on"], s.Where + " built_on '" + s.Text("built_on") + "', but there's no such [source]");
-                    if (b.BuiltOn.Width != b.Width || b.BuiltOn.Height != b.Height)
-                        throw new DataException(s.Lines["built_on"], s.Where + " must be the same size as the " + b.BuiltOn.Key + " it sits on");
+                    if (b.BuiltOn.Width > b.Width || b.BuiltOn.Height > b.Height)
+                        throw new DataException(s.Lines["built_on"], s.Where + " must be at least as big as the " + b.BuiltOn.Key + " it sits on");
                 }
                 if (s.Values.ContainsKey("produces"))
                 {
@@ -477,6 +516,13 @@ namespace Wasteland.Sim
                         var up = data.Upgrades.Find(x => x.Key == key);
                         if (up == null) throw new DataException(s.Lines["grants"], s.Where + " grants '" + key + "', but there's no [upgrade " + key + "]");
                         b.Grants.Add(up);
+                    }
+                if (s.Values.ContainsKey("researches"))
+                    foreach (var key in s.List("researches"))
+                    {
+                        var r = data.FindResearch(key);
+                        if (r == null) throw new DataException(s.Lines["researches"], s.Where + " researches '" + key + "', but there's no [research " + key + "]");
+                        b.Researches.Add(r);
                     }
                 if (s.Values.ContainsKey("trains"))
                 {
@@ -518,8 +564,8 @@ namespace Wasteland.Sim
             data.Start.Refineries = start.Int("refineries");
             data.Start.FieldWrecks = start.Int("field_wrecks");
             data.Start.ExpansionDeposits = start.Int("expansion_deposits");
-            data.Start.BaseIronSites = start.Values.ContainsKey("base_iron_sites") ? start.Int("base_iron_sites") : 0;
-            data.Start.ExpansionIronSites = start.Values.ContainsKey("expansion_iron_sites") ? start.Int("expansion_iron_sites") : 0;
+            data.Start.BaseSulfurSites = start.Values.ContainsKey("base_sulfur_sites") ? start.Int("base_sulfur_sites") : 0;
+            data.Start.ExpansionSulfurSites = start.Values.ContainsKey("expansion_sulfur_sites") ? start.Int("expansion_sulfur_sites") : 0;
             data.Start.BaseRadioactiveSites = start.Values.ContainsKey("base_radioactive_sites") ? start.Int("base_radioactive_sites") : 0;
             data.Start.ExpansionRadioactiveSites = start.Values.ContainsKey("expansion_radioactive_sites") ? start.Int("expansion_radioactive_sites") : 0;
 
@@ -534,6 +580,8 @@ namespace Wasteland.Sim
             data.Combat.IdleLeash = combat.Number("idle_leash");
             data.Combat.PipeHp = combat.Int("pipe_hp");
             data.Combat.RepairCost = combat.Values.ContainsKey("repair_cost") ? combat.Number("repair_cost") : Fix.Half;
+            data.Combat.AimTime = combat.Values.ContainsKey("aim_time") ? combat.Number("aim_time") : Fix.Ratio(2, 5);
+            data.Combat.MovingAccuracy = combat.Values.ContainsKey("moving_accuracy") ? combat.Number("moving_accuracy") : Fix.One;
 
             Section pipes = sections.Find(s => s.Kind == "pipes") ?? throw new DataException("missing [pipes] section");
             data.Pipes.CostPerTile = data.ParseCost(pipes, "cost_per_tile");

@@ -171,8 +171,59 @@ namespace Wasteland
         Transform table, frame, dish;
         float time;
 
+        // The Blender model (Art/Concepts/RunGunLab.blend): a patched-up nuclear plant on the radioactive site.
+        Transform rig;
+        Renderer stackLamp;
+        Transform[] steam;
+        Vector3[] steamHome;
+        float[] steamPhase;
+        float steamScale;
+
+        static readonly Color SteamColor = new Color(0.92f, 0.92f, 0.88f, 0.34f);
+
+        /// <summary>
+        /// The Blender run-and-gun lab: a cracked reactor dome, cooling tower, stack, control block and a test range with
+        /// a gimballed gun rig. Modelled 3 x 3 units; scaled to the footprint. The gun rig sweeps, the stack lamp blinks
+        /// and steam rises from the cooling tower and the dome vent.
+        /// </summary>
+        static RunGunLabModel BuildImported(Transform f, float w, float d, Color team)
+        {
+            var m = new RunGunLabModel();
+            float k = Mathf.Min(w, d) / 3f;
+            var root = ImportedModel.Spawn("RunGunLab", f, k, 180f);
+
+            // Gun rig: gathered into a group turning about its post (Blender (x, y, z) is (x, z, y) here).
+            m.rig = Group(f, "Gun rig", new Vector3(0.97f, 0.98f, -0.75f) * k);
+            foreach (var n in new[] { "RG_RigOuter", "RG_RigInner", "RG_RigGun", "RG_RigBarrel0", "RG_RigBarrel1", "RG_RigBarrel2", "RG_RigBarrel3", "RG_RigShield" })
+            {
+                var t = ImportedModel.FindDeep(root, n);
+                if (t != null) t.SetParent(m.rig, true);
+            }
+            ImportedModel.Finish("RunGunLab", team, new[] { root, m.rig }, "RG_StackLamp");
+            var lamp = ImportedModel.FindDeep(root, "RG_StackLamp");
+            m.stackLamp = lamp != null ? lamp.GetComponent<Renderer>() : null;
+
+            // Steam: from the cooling tower's mouth and the dome vent.
+            Vector3[] vents = { new Vector3(0.78f, 1.47f, 0.72f) * k, new Vector3(-0.62f, 1.14f, 0.5f) * k };
+            int per = 4;
+            m.steam = new Transform[vents.Length * per]; m.steamHome = new Vector3[m.steam.Length]; m.steamPhase = new float[m.steam.Length];
+            m.steamScale = k;
+            for (int v = 0; v < vents.Length; v++)
+                for (int i = 0; i < per; i++)
+                {
+                    int j = v * per + i;
+                    m.steamHome[j] = vents[v];
+                    m.steamPhase[j] = (i / (float)per + v * 0.37f) % 1f;
+                    m.steam[j] = GlowPart(PrimitiveType.Sphere, f, "Steam", vents[v], Vector3.one * 0.3f, SteamColor).transform;
+                }
+            m.LampPos = new Vector3(-1.36f, 1.32f, 1.33f) * k;
+            m.Tick(0.5f);
+            return m;
+        }
+
         public static RunGunLabModel Build(Transform f, float w, float d, Color team)
         {
+            if (ImportedModel.Available("RunGunLab")) return BuildImported(f, w, d, team);
             var m = new RunGunLabModel();
             float hw = w / 2f, hd = d / 2f;
             Box(f, "Slab", new Vector3(0f, 0.1f, 0f), new Vector3(w, 0.2f, d), DarkConcrete);
@@ -258,6 +309,21 @@ namespace Wasteland
         public void Tick(float dt)
         {
             time += dt;
+            if (rig != null)
+            {
+                // Imported model: the gun rig sweeps back and forth, the stack lamp blinks, steam rises.
+                rig.localRotation = Quaternion.Euler(0f, Mathf.Sin(time * 0.6f) * 50f, 0f);
+                bool on = (time % 1.8f) < 0.35f;
+                if (stackLamp != null && stackLamp.enabled != on) stackLamp.enabled = on;
+                for (int i = 0; i < steam.Length; i++)
+                {
+                    float t = (time * 0.24f + steamPhase[i]) % 1f;
+                    float s = Mathf.Sin(t * Mathf.PI) * (0.5f + 0.3f * steamPhase[i]) * steamScale;
+                    steam[i].localPosition = steamHome[i] + new Vector3(t * 0.3f, t * 1.6f, t * 0.12f) * steamScale;
+                    steam[i].localScale = new Vector3(s, s * 0.8f, s);
+                }
+                return;
+            }
             table.localRotation = Quaternion.Euler(0f, time * 12f, 0f);
             frame.localRotation = Quaternion.Euler(Mathf.Sin(time * 1.3f) * 6f, 0f, Mathf.Sin(time * 1.7f + 1f) * 8f);
             dish.localRotation = Quaternion.Euler(0f, time * 50f, 0f);

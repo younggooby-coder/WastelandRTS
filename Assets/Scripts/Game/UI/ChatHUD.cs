@@ -29,6 +29,8 @@ namespace Wasteland
         bool focusPending;
         GUIStyle lineStyle, inputStyle, tagStyle, hintStyle;
 
+        readonly System.Collections.Generic.HashSet<int> resignShown = new System.Collections.Generic.HashSet<int>();
+
         void OnDisable() => IsTyping = false;
         void OnDestroy() => IsTyping = false;
 
@@ -39,20 +41,31 @@ namespace Wasteland
             while (session.ChatInbox.Count > 0)
             {
                 var m = session.ChatInbox.Dequeue();
-                if (m.Team && !AreAllies(m.Player, driver.LocalPlayer)) continue; // not for us
+                if (m.Team && (driver.World == null || !driver.World.AreAllies(m.Player, driver.LocalPlayer))) continue; // not for us
                 Add(m.Player, m.Team, m.Name, m.Text);
                 GameAudio.PlayUi(UiSound.Ack);
             }
+            // Resignations (including players the host resigned when they dropped out).
+            var w = driver.World;
+            if (w != null)
+                foreach (var e in w.RecentResignations)
+                {
+                    if (!resignShown.Add(e.Player)) continue;
+                    lines.Add(new Line { Text = "<color=#a0a8b0><i>" + Escape(PlayerNames.Of(e.Player)) + " resigned - their units are gone.</i></color>", Time = Time.unscaledTime });
+                    if (lines.Count > Keep) lines.RemoveAt(0);
+                }
+            while (session.Notices.Count > 0)
+            {
+                lines.Add(new Line { Text = "<color=#a0a8b0><i>" + Escape(session.Notices.Dequeue()) + "</i></color>", Time = Time.unscaledTime });
+                if (lines.Count > Keep) lines.RemoveAt(0);
+            }
         }
-
-        /// <summary>Teams aren't in the game yet: everyone is on their own side.</summary>
-        static bool AreAllies(int a, int b) => a == b;
 
         bool HasTeammates()
         {
             var world = driver != null ? driver.World : null;
             if (world == null) return false;
-            for (int p = 0; p < SimWorld.PlayerCount; p++) if (p != driver.LocalPlayer && AreAllies(p, driver.LocalPlayer)) return true;
+            for (int p = 0; p < world.PlayerCount; p++) if (p != driver.LocalPlayer && world.AreAllies(p, driver.LocalPlayer)) return true;
             return false;
         }
 

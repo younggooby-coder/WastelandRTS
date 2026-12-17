@@ -126,50 +126,143 @@ namespace Wasteland
         // Practice vs computer: pick the map
         // =====================================================================
 
+        MatchRoster roster;
+
+        /// <summary>
+        /// The offline lobby: you plus up to seven bots, each on a team (free-for-all or 2-4 teams), and the map.
+        /// Laid out like the online room: players on the left, the map on the right, Back/Start along the bottom.
+        /// </summary>
         void PracticeScreen()
         {
-            var r = Centered(Mathf.Min(900f, Screen.width - 2f * M), Mathf.Min(560f, Screen.height - 2f * M));
-            Panel(r);
-            GUI.Label(new Rect(r.x + 24f, r.y + 18f, r.width - 48f, 36f), "PRACTICE VS COMPUTER", title);
+            if (roster == null) roster = GameBootstrap.PracticeRoster ?? MatchRoster.Practice(nameField);
+            roster.Slots[0].Name = nameField;
+            float W = Screen.width, H = Screen.height;
 
-            // Preview on the left.
-            float side = r.height - 130f;
-            var box = new Rect(r.x + 24f, r.y + 70f, side, side);
-            Fill(new Rect(box.x - 2f, box.y - 2f, box.width + 4f, box.height + 4f), Steel);
-            var tex = Preview(practiceSeed, practiceSize, practiceType);
-            if (tex != null) GUI.DrawTexture(box, tex);
+            var banner = new Rect(M, M, W - 2f * M, 92f);
+            Panel(banner);
+            GUI.Label(new Rect(banner.x + 22f, banner.y + 10f, banner.width * 0.6f, 36f), "PRACTICE VS COMPUTER", title);
+            GUI.Label(new Rect(banner.x + 22f, banner.y + 52f, 600f, 26f), roster.Count + " players  ·  " + roster.Describe(), body);
+            var right = new GUIStyle(body) { alignment = TextAnchor.MiddleRight };
+            GUI.Label(new Rect(banner.x + banner.width * 0.4f, banner.y + 50f, banner.width * 0.6f - 22f, 30f),
+                      roster.IsPlayable ? "<color=#8fe07a>Ready to start.</color>" : "<color=#ff6a5a>Put someone on another team.</color>", right);
 
-            // Choices on the right.
-            GUILayout.BeginArea(new Rect(box.xMax + 30f, r.y + 70f, r.xMax - box.xMax - 54f, side));
-            GUILayout.Label("Map type", header);
-            GUILayout.BeginHorizontal();
-            foreach (var t in MapTypes.All)
-                if (GUILayout.Toggle(practiceType == t, MapTypes.Name(t), button, GUILayout.Height(40f))) practiceType = t;
-            GUILayout.EndHorizontal();
-            GUILayout.Label(MapTypes.Blurb(practiceType), small);
-            GUILayout.Space(16f);
-            GUILayout.Label("Map size", header);
-            GUILayout.BeginHorizontal();
-            foreach (int size in OnlineService.MapSizes)
-                if (GUILayout.Toggle(practiceSize == size, size.ToString(), button, GUILayout.Height(34f))) practiceSize = size;
-            GUILayout.EndHorizontal();
-            GUILayout.Space(16f);
-            if (GUILayout.Button("New random map", button, GUILayout.Height(34f))) practiceSeed = Random.Range(1, 1000000);
-            GUILayout.FlexibleSpace();
-            GUILayout.Label("You start in the south-west (blue). The computer builds up and attacks in waves.", small);
-            GUILayout.EndArea();
+            float panelW = Mathf.Clamp(W * 0.3f, 320f, 480f);
+            var mapRect = new Rect(W - M - panelW, banner.yMax + M, panelW, H - banner.yMax - 3f * M - 64f);
+            var table = new Rect(M, banner.yMax + M, mapRect.x - 2f * M, mapRect.height);
+            PracticePlayers(table);
+            PracticeMap(mapRect);
 
-            float by = r.yMax - 64f;
-            if (GUI.Button(new Rect(r.x + 24f, by, 220f, 48f), "BACK", bigButton)) page = Page.Main;
-            if (GUI.Button(new Rect(r.xMax - 324f, by, 300f, 48f), "START", bigButton) || enterDown)
+            float by = H - M - 60f;
+            if (GUI.Button(new Rect(M, by, 240f, 60f), "BACK", bigButton)) page = Page.Main;
+            GUI.enabled = roster.IsPlayable;
+            if (GUI.Button(new Rect(W - M - 300f, by, 300f, 60f), "START", bigButton) || (roster.IsPlayable && enterDown))
             {
                 OnlineService.PendingSession = null;
                 GameBootstrap.PracticeChosen = true;
                 GameBootstrap.PracticeMapType = practiceType;
-                GameBootstrap.PracticeMapSize = practiceSize;
+                GameBootstrap.PracticeMapSize = Mathf.Max(practiceSize, roster.Count > 2 ? MapGrid.MinSizeFor(roster.Count, practiceType) : 0);
                 GameBootstrap.PracticeSeed = practiceSeed;
+                GameBootstrap.PracticeRoster = roster;
                 SceneManager.LoadScene("Sandbox");
             }
+            GUI.enabled = true;
+        }
+
+        void PracticePlayers(Rect r)
+        {
+            Panel(r);
+            float[] cols = { 0.06f, 0.36f, 0.3f, 0.14f, 0.14f };
+            var head = new Rect(r.x + 6f, r.y + 6f, r.width - 12f, 34f);
+            HeaderRow(head, new[] { "", "NAME", "TEAM", "CONTROL", "" }, cols);
+            float y = head.yMax + 6f;
+            float w = r.width - 12f;
+            for (int i = 0; i < roster.Count; i++)
+            {
+                var slot = roster.Slots[i];
+                var row = new Rect(r.x + 6f, y, w, 32f);
+                float x = row.x;
+                Fill(new Rect(x + 8f, row.y + 7f, 18f, 18f), Visuals.PlayerColor(i));
+                x += w * cols[0];
+                GUI.Label(new Rect(x + 6f, row.y + 4f, w * cols[1] - 6f, 26f), slot.Name + (i == 0 ? "  <color=#7f8fa0>(you)</color>" : ""), cell);
+                x += w * cols[1];
+                // Team: < Team N > (free-for-all: everyone on their own)
+                if (roster.FreeForAll) GUI.Label(new Rect(x + 6f, row.y + 4f, w * cols[2] - 6f, 26f), "<color=#7f8fa0>Free for all</color>", cell);
+                else
+                {
+                    if (GUI.Button(new Rect(x + 4f, row.y + 2f, 30f, 28f), "<", button)) roster.CycleTeam(i, -1);
+                    GUI.Label(new Rect(x + 38f, row.y + 4f, w * cols[2] - 76f, 26f), "Team " + (slot.Team + 1), new GUIStyle(cell) { alignment = TextAnchor.UpperCenter });
+                    if (GUI.Button(new Rect(x + w * cols[2] - 34f, row.y + 2f, 30f, 28f), ">", button)) roster.CycleTeam(i, 1);
+                }
+                x += w * cols[2];
+                GUI.Label(new Rect(x + 6f, row.y + 4f, w * cols[3] - 6f, 26f), slot.Bot ? "Computer" : "You", cell);
+                x += w * cols[3];
+                if (slot.Bot && roster.Count > 2 && GUI.Button(new Rect(x + 4f, row.y + 2f, w * cols[4] - 8f, 28f), "Remove", button)) { roster.Remove(i); break; }
+                y += 34f;
+            }
+
+            y += 8f;
+            GUI.enabled = roster.CanAddBot;
+            if (GUI.Button(new Rect(r.x + 12f, y, 200f, 34f), "+ Add bot", button)) roster.AddBot();
+            GUI.enabled = true;
+            GUI.Label(new Rect(r.x + 224f, y + 6f, 300f, 26f), roster.Count + " / " + MatchRoster.LobbyMax + " players", dim);
+            y += 50f;
+
+            GUI.Label(new Rect(r.x + 12f, y, 300f, 26f), "Teams", header);
+            y += 32f;
+            float bx = r.x + 12f;
+            if (GUI.Toggle(new Rect(bx, y, 150f, 34f), roster.FreeForAll, "Free for all", button) && !roster.FreeForAll) roster.SetTeamCount(roster.Count);
+            bx += 156f;
+            for (int t = 2; t <= Mathf.Min(4, roster.Count - 1); t++)
+            {
+                bool on = !roster.FreeForAll && roster.TeamCount == t;
+                if (GUI.Toggle(new Rect(bx, y, 104f, 34f), on, t + " teams", button) && !on) roster.SetTeamCount(t);
+                bx += 110f;
+            }
+            y += 44f;
+            GUI.Label(new Rect(r.x + 12f, y, r.width - 24f, 60f),
+                      "Teammates share vision. Pipe your network into a teammate's to share upgrades and send each other resources " +
+                      "(select a building on the joined network). Bases are spread round the edge of the map.", small);
+        }
+
+        void PracticeMap(Rect r)
+        {
+            Panel(r);
+            var head = new Rect(r.x + 6f, r.y + 6f, r.width - 12f, 34f);
+            HeaderRow(head, new[] { "MAP" }, new[] { 1f });
+            bool many = roster.Count > 2;
+            var type = practiceType;
+            int size = Mathf.Max(practiceSize, many ? MapGrid.MinSizeFor(roster.Count, type) : 0);
+
+            float side = Mathf.Min(r.width - 40f, r.height - 250f);
+            var box = new Rect(r.x + (r.width - side) / 2f, head.yMax + 14f, side, side);
+            Fill(new Rect(box.x - 2f, box.y - 2f, box.width + 4f, box.height + 4f), Steel);
+            var tex = Preview(practiceSeed, size, type, roster.Count);
+            if (tex != null) GUI.DrawTexture(box, tex);
+
+            float y = box.yMax + 14f;
+            GUI.Label(new Rect(r.x + 16f, y + 4f, 110f, 26f), "Map type", body);
+            float bx = r.x + 130f;
+            foreach (var t in MapTypes.All)
+            {
+                if (GUI.Toggle(new Rect(bx, y, 96f, 32f), type == t, MapTypes.Name(t), button) && type != t) practiceType = t;
+                bx += 100f;
+            }
+            GUI.enabled = true;
+            y += 40f;
+            GUI.Label(new Rect(r.x + 16f, y + 4f, 110f, 26f), "Map size", body);
+            bx = r.x + 130f;
+            foreach (int s in OnlineService.MapSizes)
+            {
+                GUI.enabled = !many || s >= MapGrid.MinSizeFor(roster.Count, type);
+                if (GUI.Toggle(new Rect(bx, y, 60f, 32f), size == s, s.ToString(), button) && size != s) practiceSize = s;
+                bx += 64f;
+            }
+            GUI.enabled = true;
+            y += 40f;
+            if (GUI.Button(new Rect(r.x + 130f, y, r.width - 146f, 32f), "New random map", button)) practiceSeed = Random.Range(1, 1000000);
+            y += 40f;
+            GUI.Label(new Rect(r.x + 16f, y, r.width - 32f, 48f),
+                      (many ? "Map " + size + " x " + size + " (bigger maps unlock as players are added). " : "") + MapTypes.Blurb(type), small);
         }
 
         // =====================================================================
@@ -420,16 +513,19 @@ namespace Wasteland
             float W = Screen.width, H = Screen.height;
             bool host = Online.IsRoomHost;
             bool starting = Online.State == OnlineService.Phase.Starting;
-            bool full = room.Players.Count >= room.MaxPlayers;
-            bool allReady = room.Players.TrueForAll(OnlineService.IsReady);
+            var roster = OnlineService.RosterOf(room);
+            bool full = roster.Count >= 2;
+            bool allReady = room.Players.TrueForAll(p => p.Id == room.HostId || OnlineService.IsReady(p));
 
             // Banner: name, players, status.
             var banner = new Rect(M, M, W - 2f * M, 92f);
             Panel(banner);
             GUI.Label(new Rect(banner.x + 22f, banner.y + 10f, banner.width * 0.6f, 36f), room.Name, title);
-            GUI.Label(new Rect(banner.x + 22f, banner.y + 52f, 400f, 26f), room.Players.Count + " / " + room.MaxPlayers + " players", body);
+            GUI.Label(new Rect(banner.x + 22f, banner.y + 52f, 600f, 26f), room.Players.Count + (room.Players.Count == 1 ? " person" : " people") +
+                      (roster.Count > room.Players.Count ? " + " + (roster.Count - room.Players.Count) + " bots" : "") + "  ·  " + roster.Describe(), body);
             string status = starting ? "<color=#8fe07a>Launching...</color>"
-                          : !full ? "<color=#ff6a5a>Waiting for a second player.</color>"
+                          : !full ? "<color=#ff6a5a>Waiting for another player (or add a bot).</color>"
+                          : !roster.IsPlayable ? "<color=#ff6a5a>Everyone is on one team.</color>"
                           : !allReady ? "<color=#ff6a5a>Everyone must be ready.</color>"
                           : host ? "<color=#8fe07a>Ready to launch!</color>" : "<color=#8fe07a>Waiting for the host to launch.</color>";
             var right = new GUIStyle(body) { alignment = TextAnchor.MiddleRight };
@@ -439,11 +535,11 @@ namespace Wasteland
             float panelW = Mathf.Clamp(W * 0.26f, 300f, 460f);
             var mapPanel = new Rect(W - M - panelW, banner.yMax + M, panelW, H - banner.yMax - 3f * M - 64f);
             float leftW = mapPanel.x - 2f * M;
-            var table = new Rect(M, banner.yMax + M, leftW, Mathf.Clamp(H * 0.36f, 180f, 380f));
+            var table = new Rect(M, banner.yMax + M, leftW, Mathf.Clamp(H * 0.5f, 300f, 470f));
             var chat = new Rect(M, table.yMax + M, leftW, mapPanel.yMax - table.yMax - M);
             float by = H - M - 60f;
 
-            PlayersTable(table, room, host, starting);
+            PlayersTable(table, room, roster, host, starting);
             ChatPanel(chat, Online.RoomChat, ref scrollRoomChat, ref lastRoomChatCount, true);
             MapPanel(mapPanel, room, host && !starting);
 
@@ -459,33 +555,77 @@ namespace Wasteland
             if (Online.Message.Length > 0) GUI.Label(new Rect(M + 840f, by + 18f, W - M - 840f - panelW, 26f), "<color=#ff8a70>" + Online.Message + "</color>", small);
         }
 
-        void PlayersTable(Rect r, Lobby room, bool host, bool starting)
+        void PlayersTable(Rect r, Lobby room, MatchRoster roster, bool host, bool starting)
         {
             Panel(r);
-            float[] cols = { 0.4f, 0.18f, 0.14f, 0.14f, 0.14f };
+            float[] cols = { 0.05f, 0.33f, 0.16f, 0.26f, 0.2f };
             var head = new Rect(r.x + 6f, r.y + 6f, r.width - 12f, 34f);
-            HeaderRow(head, new[] { "NAME", "STATUS", "BASE", "ROLE", "" }, cols);
-            float y = head.yMax + 6f;
-            for (int i = 0; i < room.MaxPlayers; i++)
+            HeaderRow(head, new[] { "", "NAME", "STATUS", "TEAM", "" }, cols);
+            float y = head.yMax + 4f;
+            float w = r.width - 12f;
+            bool edit = host && !starting;
+            for (int i = 0; i < roster.Count; i++)
             {
-                var row = new Rect(r.x + 6f, y, r.width - 12f, 30f);
-                if (i < room.Players.Count)
+                var slot = roster.Slots[i];
+                var row = new Rect(r.x + 6f, y, w, 30f);
+                float x = row.x;
+                Fill(new Rect(x + 6f, row.y + 6f, 18f, 18f), Visuals.PlayerColor(i));
+                x += w * cols[0];
+                bool me = slot.Id == Online.MyId;
+                var p = slot.Bot ? null : room.Players.Find(q => q.Id == slot.Id);
+                string name = slot.Name + (me ? "  <color=#7f8fa0>(you)</color>" : "") + (slot.Id == room.HostId ? "  <color=#7f8fa0>host</color>" : "");
+                GUI.Label(new Rect(x + 4f, row.y + 3f, w * cols[1] - 4f, 26f), name, cell);
+                x += w * cols[1];
+                string status = slot.Bot ? "<color=#9fb0c0>Computer</color>" : slot.Id == room.HostId ? "" :
+                                p != null && OnlineService.IsReady(p) ? "<color=#8fe07a>Ready</color>" : "<color=#d0a060>Not ready</color>";
+                GUI.Label(new Rect(x + 4f, row.y + 3f, w * cols[2] - 4f, 26f), status, cell);
+                x += w * cols[2];
+                if (roster.FreeForAll) GUI.Label(new Rect(x + 4f, row.y + 3f, w * cols[3] - 4f, 26f), "<color=#7f8fa0>Free for all</color>", cell);
+                else
                 {
-                    var p = room.Players[i];
-                    bool me = p.Id == Online.MyId;
-                    string name = OnlineService.NameOf(p) + (me ? "  <color=#7f8fa0>(you)</color>" : "");
-                    string ready = OnlineService.IsReady(p) ? "<color=#8fe07a>Ready</color>" : "<color=#d0a060>Not ready</color>";
-                    string bas = i == 0 ? "South-west" : "North-east";
-                    string role = p.Id == room.HostId ? "Host" : "";
-                    Cells(row, new[] { name, ready, bas, role, "" }, cols, cell);
-                    if (host && !me && !starting)
-                    {
-                        float x = row.x + row.width * (1f - cols[4]);
-                        if (GUI.Button(new Rect(x + 4f, row.y + 2f, row.width * cols[4] - 8f, 26f), "Kick", button)) Online.Kick(p.Id);
-                    }
+                    int index = i;
+                    GUI.enabled = edit;
+                    if (GUI.Button(new Rect(x + 2f, row.y + 1f, 28f, 28f), "<", button)) Online.EditRoster(ro => ro.CycleTeam(index, -1));
+                    GUI.enabled = true;
+                    GUI.Label(new Rect(x + 32f, row.y + 3f, w * cols[3] - 64f, 26f), "Team " + (slot.Team + 1), new GUIStyle(cell) { alignment = TextAnchor.UpperCenter });
+                    GUI.enabled = edit;
+                    if (GUI.Button(new Rect(x + w * cols[3] - 30f, row.y + 1f, 28f, 28f), ">", button)) Online.EditRoster(ro => ro.CycleTeam(index, 1));
+                    GUI.enabled = true;
                 }
-                else Cells(row, new[] { "<color=#5f6f80>Open slot - waiting for a player...</color>", "", "", "", "" }, cols, cell);
+                x += w * cols[3];
+                if (edit && !me)
+                {
+                    int index = i;
+                    var bounds = new Rect(x + 4f, row.y + 1f, w * cols[4] - 8f, 28f);
+                    if (slot.Bot) { if (roster.Count > 2 && GUI.Button(bounds, "Remove", button)) Online.EditRoster(ro => ro.Remove(index)); }
+                    else if (GUI.Button(bounds, "Kick", button)) Online.Kick(slot.Id);
+                }
                 y += 32f;
+            }
+            for (int i = roster.Count; i < MatchRoster.LobbyMax; i++)
+            {
+                GUI.Label(new Rect(r.x + 12f + w * cols[0], y + 3f, w, 26f), "<color=#5f6f80>Open slot</color>", cell);
+                y += 32f;
+            }
+
+            if (!edit) return;
+            y = Mathf.Min(y + 6f, r.yMax - 44f);
+            float bx = r.x + 12f;
+            GUI.enabled = roster.CanAddBot;
+            if (GUI.Button(new Rect(bx, y, 140f, 34f), "+ Add bot", button)) Online.EditRoster(ro => ro.AddBot());
+            GUI.enabled = true;
+            bx += 156f;
+            GUI.Label(new Rect(bx, y + 6f, 70f, 26f), "Teams", body);
+            bx += 70f;
+            if (GUI.Toggle(new Rect(bx, y, 130f, 34f), roster.FreeForAll, "Free for all", button) && !roster.FreeForAll)
+                Online.EditRoster(ro => ro.SetTeamCount(ro.Count));
+            bx += 136f;
+            for (int t = 2; t <= Mathf.Min(4, roster.Count - 1); t++)
+            {
+                bool on = !roster.FreeForAll && roster.TeamCount == t;
+                int teams = t;
+                if (GUI.Toggle(new Rect(bx, y, 64f, 34f), on, t.ToString(), button) && !on) Online.EditRoster(ro => ro.SetTeamCount(teams));
+                bx += 70f;
             }
         }
 
@@ -493,6 +633,7 @@ namespace Wasteland
         Texture2D preview;
         int previewSeed = -1, previewSize = -1;
         MapType previewType;
+        int previewPlayers = 2;
 
         void MapPanel(Rect r, Lobby room, bool canEdit)
         {
@@ -501,11 +642,17 @@ namespace Wasteland
             HeaderRow(head, new[] { "MAP" }, new[] { 1f });
             int size = OnlineService.MapOf(room), seed = OnlineService.SeedOf(room);
             var type = OnlineService.MapTypeOf(room);
+            var roster = OnlineService.RosterOf(room);
+            int players = Mathf.Max(2, roster.Count);
+            if (players > 2)
+            {
+                size = Mathf.Max(size, MapGrid.MinSizeFor(players, type)); // what the match will actually use
+            }
 
             float side = Mathf.Min(r.width - 40f, r.height - 262f);
             var box = new Rect(r.x + (r.width - side) / 2f, head.yMax + 14f, side, side);
             Fill(new Rect(box.x - 2f, box.y - 2f, box.width + 4f, box.height + 4f), Steel);
-            var tex = Preview(seed, size, type);
+            var tex = Preview(seed, size, type, players);
             if (tex != null) GUI.DrawTexture(box, tex);
 
             float y = box.yMax + 14f;
@@ -538,23 +685,28 @@ namespace Wasteland
             if (GUI.Button(new Rect(r.x + 130f, y, r.width - 146f, 32f), "New random map", button)) Online.SetMap(size, true);
             GUI.enabled = true;
             y += 42f;
-            GUI.Label(new Rect(r.x + 16f, y, r.width - 32f, 24f), "Max players  2  (1 vs 1)", body);
+            GUI.Label(new Rect(r.x + 16f, y, r.width - 32f, 24f), players + " players  ·  " + roster.Describe(), body);
             y += 26f;
-            GUI.Label(new Rect(r.x + 16f, y, r.width - 32f, 40f), canEdit ? "You're the host: you choose the map." : "The host chooses the map.", dim);
+            GUI.Label(new Rect(r.x + 16f, y, r.width - 32f, 40f), (canEdit ? "You're the host: you choose the map, bots and teams." : "The host chooses the map, bots and teams.") +
+                      (players > 2 ? " Bigger maps are used as players are added." : ""), dim);
         }
 
-        /// <summary>A small top-down picture of the map both players will get: ruins, wrecks, gas, iron and the two bases.</summary>
-        Texture2D Preview(int seed, int size, MapType type)
+        /// <summary>A small top-down picture of the map both players will get: ruins, wrecks, gas, sulfur and the two bases.</summary>
+        Texture2D Preview(int seed, int size, MapType type, int players = 2)
         {
             if (data == null) return null;
-            if (preview != null && seed == previewSeed && size == previewSize && type == previewType) return preview;
+            if (preview != null && seed == previewSeed && size == previewSize && type == previewType && players == previewPlayers) return preview;
             previewSeed = seed;
             previewSize = size;
             previewType = type;
+            previewPlayers = players;
             var deposit = data.Source("gas_deposit");
-            var iron = data.Sources.Find(x => x.Key == "iron_site");
+            var sulfur = data.Sources.Find(x => x.Key == "sulfur_site");
+            var rad = data.Sources.Find(x => x.Key == "radioactive_site");
             var map = MapGrid.Generate(seed, size, size, data.Start.FieldWrecks, data.Start.ExpansionDeposits, deposit.Width,
-                                       iron != null ? data.Start.BaseIronSites : 0, iron != null ? data.Start.ExpansionIronSites : 0, iron != null ? iron.Width : 3, type);
+                                       sulfur != null ? data.Start.BaseSulfurSites : 0, sulfur != null ? data.Start.ExpansionSulfurSites : 0, sulfur != null ? sulfur.Width : 3, type,
+                                       rad != null ? data.Start.BaseRadioactiveSites : 0, rad != null ? data.Start.ExpansionRadioactiveSites : 0, rad != null ? rad.Width : 3,
+                                       players);
             if (preview == null || preview.width != size)
             {
                 if (preview != null) Destroy(preview);
@@ -562,17 +714,18 @@ namespace Wasteland
             }
             var px = new Color32[size * size];
             Color32 ground = new Color(0.42f, 0.37f, 0.29f), ruin = new Color(0.2f, 0.19f, 0.18f);
-            Color32 wreck = new Color(0.8f, 0.5f, 0.25f), gas = new Color(0.45f, 0.85f, 0.45f), ironC = new Color(0.5f, 0.7f, 1f);
+            Color32 wreck = new Color(0.8f, 0.5f, 0.25f), gas = new Color(0.04f, 0.04f, 0.04f), sulfurC = new Color(0.95f, 0.78f, 0.2f);
             for (int i = 0; i < px.Length; i++) px[i] = ground;
             for (int y = 0; y < size; y++)
                 for (int x = 0; x < size; x++)
                 {
                     int e = map.ElevationAt(x, y);
                     if (e > 0) px[y * size + x] = Color.Lerp(new Color(0.3f, 0.22f, 0.15f), new Color(0.62f, 0.52f, 0.4f), (e - 1) / (float)(MapGrid.MaxElevation - 1));
+                    else if (map.FloorAt(x, y) > 0) px[y * size + x] = Color.Lerp(px[y * size + x], new Color(0.72f, 0.62f, 0.48f), Mathf.Clamp01(map.FloorAt(x, y) / 10f));
                 }
             foreach (var ru in map.Ruins)
             {
-                Color32 c = ru.Kind == RuinKind.Building ? ruin : ru.Kind == RuinKind.Wreck ? wreck : ru.Kind == RuinKind.GasDeposit ? gas : ru.Kind == RuinKind.RadioactiveSite ? new Color32(190, 255, 50, 255) : ironC;
+                Color32 c = ru.Kind == RuinKind.Building ? ruin : ru.Kind == RuinKind.Wreck ? wreck : ru.Kind == RuinKind.GasDeposit ? gas : ru.Kind == RuinKind.RadioactiveSite ? new Color32(190, 255, 50, 255) : sulfurC;
                 for (int x = ru.X; x < ru.X + ru.W; x++)
                     for (int y = ru.Y; y < ru.Y + ru.H; y++)
                         if (map.InBounds(x, y)) px[y * size + x] = c;
@@ -581,8 +734,9 @@ namespace Wasteland
             {
                 map.WorldToTile(map.StartPositions[p], out int sx, out int sy);
                 Color32 team = Visuals.PlayerColor(p);
-                for (int x = sx - 3; x <= sx + 3; x++)
-                    for (int y = sy - 3; y <= sy + 3; y++)
+                int dot = size >= 160 ? 4 : 3;
+                for (int x = sx - dot; x <= sx + dot; x++)
+                    for (int y = sy - dot; y <= sy + dot; y++)
                         if (map.InBounds(x, y)) px[y * size + x] = team;
             }
             preview.SetPixels32(px);

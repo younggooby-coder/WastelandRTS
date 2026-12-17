@@ -23,7 +23,7 @@ namespace Wasteland.Sim
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var world = new SimWorld(MatchSetup.Sandbox(seed, data.Map.SandboxSize), data);
             var orders = new DeterministicRandom(seed * 31 + 7);   // separate from the world's own random
-            var sequence = new int[SimWorld.PlayerCount];
+            var sequence = new int[SimWorld.MaxPlayers];
             int totalTicks = seconds * SimWorld.TicksPerSecond;
             int issued = 0;
 
@@ -31,7 +31,7 @@ namespace Wasteland.Sim
             {
                 if (orders.Range(0, SimWorld.TicksPerSecond) < ordersPerSecond)
                 {
-                    int player = orders.Range(0, SimWorld.PlayerCount);
+                    int player = orders.Range(0, 2);
                     var ids = PickUnits(world, player, orders);
                     var target = new FixVec2(
                         Fix.FromRaw(orders.Range(0, (int)world.Map.WorldWidth.Raw)),

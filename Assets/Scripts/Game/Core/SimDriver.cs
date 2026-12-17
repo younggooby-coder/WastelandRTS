@@ -34,9 +34,14 @@ namespace Wasteland
         /// <summary>Where the replay was saved when a network match went out of sync (for the HUD).</summary>
         public string DesyncReplayPath { get; private set; }
 
-        /// <summary>Player 1 is played by the scripted opponent in sandbox matches (toggle in the debug panel).</summary>
+        /// <summary>Computer players (bots) are run in sandbox matches (the debug panel can switch them all off).</summary>
         public bool AiOpponent = true;
-        public ScriptedPlayer Opponent { get; private set; }
+
+        /// <summary>One scripted player per computer-controlled player in the match.</summary>
+        public readonly System.Collections.Generic.List<ScriptedPlayer> Bots = new System.Collections.Generic.List<ScriptedPlayer>();
+
+        /// <summary>The first bot (the debug panel shows its log); online, the network match's first bot.</summary>
+        public ScriptedPlayer Opponent => Bots.Count > 0 ? Bots[0] : Net != null && Net.Bots.Count > 0 ? Net.Bots[0] : null;
         public bool Paused;
         public float Speed = 1f;
 
@@ -49,7 +54,7 @@ namespace Wasteland
         /// <summary>Raised whenever a new world replaces the old one (new match or a replay).</summary>
         public event Action<SimWorld> WorldChanged;
 
-        readonly int[] sequence = new int[SimWorld.PlayerCount];
+        readonly int[] sequence = new int[SimWorld.MaxPlayers];
         float accumulator;
         readonly Stopwatch tickWatch = new Stopwatch();
 
@@ -88,7 +93,8 @@ namespace Wasteland
             Speed = 1f;
             Paused = false;
             DesyncReplayPath = null;
-            var world = new SimWorld(MatchSetup.Sandbox(session.Seed, session.MapSize, session.MapType), data);
+            var world = new SimWorld(session.CreateSetup(), data);
+            if (session.Roster != null) PlayerNames.Set(session.Roster.Names());
             Net = new NetMatch(session, world, InputDelayTicks);
             SetWorld(world);
             GameLog.Write("Network match: " + (session.IsHost ? "hosting" : "joined") + ", player " + LocalPlayer + ", seed " + session.Seed +
@@ -109,7 +115,7 @@ namespace Wasteland
         void SetWorld(SimWorld world)
         {
             World = world;
-            Opponent = null; // a new world gets a new opponent
+            Bots.Clear(); // a new world gets new bots
             UpdateOpponent();
             Array.Clear(sequence, 0, sequence.Length);
             accumulator = 0f;
@@ -202,17 +208,27 @@ namespace Wasteland
         /// <summary>Creates or removes the computer opponent to match AiOpponent.</summary>
         public void UpdateOpponent()
         {
+            // Online, bots run inside the network match (every machine runs them the same way).
             bool want = AiOpponent && Net == null && World != null && !IsReplay && World.Setup.Scenario == Scenario.Sandbox;
-            if (!want) { Opponent = null; return; }
-            if (Opponent == null || Opponent.Player != 1)
-                Opponent = new ScriptedPlayer(World, 1, 1000000) { AttackWaves = true };
+            if (!want) { Bots.Clear(); return; }
+            if (Bots.Count > 0) return;
+            foreach (int p in BotPlayers(World.Setup)) Bots.Add(new ScriptedPlayer(World, p, 1000000 + p) { AttackWaves = true });
+        }
+
+        /// <summary>The players the computer plays in this setup (player 1 for an old-style two-player sandbox).</summary>
+        public static System.Collections.Generic.List<int> BotPlayers(MatchSetup setup)
+        {
+            var list = new System.Collections.Generic.List<int>();
+            if (setup.Computer == null) { if (setup.PlayerCount == 2) list.Add(1); return list; }
+            for (int p = 0; p < setup.Computer.Length && p < setup.PlayerCount; p++) if (setup.Computer[p]) list.Add(p);
+            return list;
         }
 
         public void StepOnce()
         {
             if (Net != null) { Net.TryStep(); return; } // still waits for the other player
             tickWatch.Restart();
-            if (Opponent != null && !IsReplay && World.Winner < 0) Opponent.Update();
+            if (!IsReplay && World.Winner < 0) foreach (var bot in Bots) if (!World.Defeated[bot.Player]) bot.Update();
             World.Step();
             double ms = tickWatch.Elapsed.TotalMilliseconds;
             AverageTickMs = AverageTickMs <= 0 ? ms : AverageTickMs * 0.95 + ms * 0.05;

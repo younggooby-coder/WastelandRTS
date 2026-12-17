@@ -13,7 +13,7 @@ namespace Wasteland
     public class UnitPortraits : MonoBehaviour
     {
         const int Layer = 31;
-        const int Size = 96;
+        const int Size = 160;   // the HUD shows these at up to ~180 px on big screens
         static readonly Vector3 Stage = new Vector3(0f, -1000f, 0f);
         static readonly Color Background = new Color(0.13f, 0.12f, 0.11f);
 
@@ -21,7 +21,7 @@ namespace Wasteland
         readonly Dictionary<string, Texture> done = new Dictionary<string, Texture>();
         readonly Dictionary<string, KeyValuePair<UnitArchetype, int>> pending = new Dictionary<string, KeyValuePair<UnitArchetype, int>>();
         // Buildings and lines (pipe, road, wall) for the scavenger's build menu.
-        struct OtherRequest { public BuildingArchetype Building; public int Line; public int Owner; public SimWorld World; }
+        struct OtherRequest { public BuildingArchetype Building; public int Line; public int Owner; public SimWorld World; public SourceType Site; }
         readonly Dictionary<string, OtherRequest> pendingOther = new Dictionary<string, OtherRequest>();
         Camera cam;
 
@@ -68,6 +68,18 @@ namespace Wasteland
             return null;
         }
 
+        /// <summary>A picture of a strategic site (gas deposit, sulfur site, radioactive site), for the corner badge on
+        /// the build tiles of buildings that go on one (null until rendered).</summary>
+        public static Texture GetSite(SourceType site)
+        {
+            if (site == null) return null;
+            var me = Instance();
+            string key = "s:" + site.Key;
+            if (me.done.TryGetValue(key, out var tex)) return tex;
+            me.pendingOther[key] = new OtherRequest { Site = site, Line = -1 };
+            return null;
+        }
+
         /// <summary>The picture of a line type: 0 pipe, 1 road, 2 wall (null until rendered).</summary>
         public static Texture GetLine(int line)
         {
@@ -107,6 +119,15 @@ namespace Wasteland
                 foreach (var t in view.GetComponentsInChildren<Transform>(true))
                     if (t.name == "Selection" || t.name == "Scaffold") t.gameObject.SetActive(false);
                 return Shoot(copy, key, 30f, 0.72f);
+            }
+            if (req.Site != null)
+            {
+                // The site's own map model, full size (as on the map before sites shrank to one tile), close up.
+                float w = 3f * MapGrid.TileSize.ToFloat();
+                if (req.Site.Key == "radioactive_site") SiteModel.RadioactiveSite(copy.transform, w, w, 4242);
+                else if (req.Site.Resource == null) SiteModel.SulfurSite(copy.transform, w, w, 4242);
+                else SiteModel.GasDeposit(copy.transform, w, w, 4242);
+                return Shoot(copy, key, 50f, 0.95f);
             }
             BuildLine(copy.transform, req.Line);
             return Shoot(copy, key, 38f, 0.8f);

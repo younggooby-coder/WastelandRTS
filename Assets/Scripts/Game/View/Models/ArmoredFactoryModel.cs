@@ -19,6 +19,7 @@ namespace Wasteland
 
         public static ArmoredFactoryModel Build(Transform f, float w, float d, Color team)
         {
+            if (ImportedModel.Available("ArmorFactory")) return BuildImported(f, w, d, team);
             var m = new ArmoredFactoryModel();
             float hw = w / 2f, hd = d / 2f;
             Color camo = new Color(0.25f, 0.24f, 0.17f);
@@ -179,6 +180,42 @@ namespace Wasteland
             return m;
         }
 
+        /// <summary>
+        /// The Blender armor factory (Art/ArmorFactory.blend): the same olive hangar, gantry and helipad, in detail.
+        /// The two blast-door leaves slide apart along X while training; the four pad lights blink.
+        /// </summary>
+        static ArmoredFactoryModel BuildImported(Transform f, float w, float d, Color team)
+        {
+            var m = new ArmoredFactoryModel();
+            float k = Mathf.Min(w / 5f, d / 4f);   // modelled 5 x 4 units; scaled to the footprint
+            var root = ImportedModel.Spawn("ArmorFactory", f, k, 180f);
+            var a = ImportedModel.FindDeep(root, "AF_DoorL");
+            var b = ImportedModel.FindDeep(root, "AF_DoorR");
+            var groups = new System.Collections.Generic.List<Transform> { root };
+            if (a != null && b != null)
+            {
+                var ga = ImportedModel.Regroup(a, f, "Blast door A");
+                var gb = ImportedModel.Regroup(b, f, "Blast door B");
+                // Whichever ends up on the left (smaller x) slides left.
+                m.leftDoor = ga.localPosition.x < gb.localPosition.x ? ga : gb;
+                m.rightDoor = m.leftDoor == ga ? gb : ga;
+                groups.Add(ga);
+                groups.Add(gb);
+            }
+            m.doorSlide = 0.55f * k;
+            var keep = new string[4];
+            for (int i = 0; i < 4; i++) keep[i] = "AF_PadLight" + (i + 1);
+            ImportedModel.Finish("ArmorFactory", team, groups.ToArray(), keep);
+            for (int i = 0; i < 4; i++)
+            {
+                var t = ImportedModel.FindDeep(root, keep[i]);
+                m.padLights[i] = t != null ? t.GetComponent<Renderer>() : null;
+            }
+            m.LampPos = new Vector3(-2.3f, 1.3f, -1.8f) * k;
+            if (m.leftDoor != null) m.Pose();
+            return m;
+        }
+
         /// <summary>busy: training something; the blast doors slide open. Pad lights pulse.</summary>
         public void Tick(float dt, bool busy)
         {
@@ -186,13 +223,14 @@ namespace Wasteland
             float target = busy ? 1f : 0f;
             if (open != target) { open = Mathf.MoveTowards(open, target, dt / 1.5f); Pose(); }
             bool on = (time % 1.2f) < 0.8f;
-            for (int i = 0; i < 4; i++) if (padLights[i].enabled != on) padLights[i].enabled = on;
+            for (int i = 0; i < 4; i++) if (padLights[i] != null && padLights[i].enabled != on) padLights[i].enabled = on;
         }
 
         public void SetOpen(float t) { open = Mathf.Clamp01(t); Pose(); }
 
         void Pose()
         {
+            if (leftDoor == null) return;
             float s = Mathf.SmoothStep(0f, 1f, open) * doorSlide;
             var p = leftDoor.localPosition; leftDoor.localPosition = new Vector3(BaseX(leftDoor, -1) - s, p.y, p.z);
             p = rightDoor.localPosition; rightDoor.localPosition = new Vector3(BaseX(rightDoor, 1) + s, p.y, p.z);

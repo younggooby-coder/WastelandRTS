@@ -85,7 +85,7 @@ namespace Wasteland.Sim
             // Defend: an enemy close to the depository brings every idle vehicle.
             foreach (var u in world.Units)
             {
-                if (u.Owner == Player || !u.Type.HasWeapon) continue;
+                if (world.AreAllies(u.Owner, Player) || !u.Type.HasWeapon) continue;
                 if (FixVec2.SqrDistance(u.Position, hq.Center) > Fix.FromInt(40 * 40) || !world.IsVisible(Player, u.Position)) continue;
                 Stamp(SimCommand.AttackMove(Player, idleArmy, u.Position));
                 return;
@@ -93,9 +93,15 @@ namespace Wasteland.Sim
 
             // Attack: once the wave is big enough, go for the enemy depository.
             if (idleArmy.Count < waveSize) return;
+            // The nearest enemy depository (with several enemies, the closest one first).
             SimBuilding target = null;
+            Fix best = Fix.MaxValue;
             foreach (var b in world.Buildings)
-                if (b.Owner != Player && b.Store != null) { target = b; break; }
+            {
+                if (world.AreAllies(b.Owner, Player) || b.Store == null) continue;
+                Fix d = FixVec2.SqrDistance(b.Center, hq.Center);
+                if (d < best) { best = d; target = b; }
+            }
             if (target == null) return;
             Stamp(SimCommand.AttackMove(Player, idleArmy, target.Center));
             WavesSent++;
@@ -282,8 +288,19 @@ namespace Wasteland.Sim
             }
             if (deposit == null) return false;
 
+            // Where the refinery goes: centred on the deposit if it fits, otherwise any spot that still covers it.
+            int rx = deposit.X - (refinery.Width - deposit.Width) / 2, ry = deposit.Y - (refinery.Height - deposit.Height) / 2;
+            if (!world.CanPlaceBuilding(Player, refinery, rx, ry))
+            {
+                bool found = false;
+                for (int ox = 0; ox <= refinery.Width - deposit.Width && !found; ox++)
+                    for (int oy = 0; oy <= refinery.Height - deposit.Height && !found; oy++)
+                        if (world.CanPlaceBuilding(Player, refinery, deposit.X - ox, deposit.Y - oy)) { rx = deposit.X - ox; ry = deposit.Y - oy; found = true; }
+                if (!found) return false;
+            }
+
             // Placing it lays the shortest pipe back to the network too (auto-pipe), paid for together.
-            var route = world.FindPipeRoute(Player, deposit.X, deposit.Y, refinery.Width, refinery.Height);
+            var route = world.FindPipeRoute(Player, rx, ry, refinery.Width, refinery.Height);
             if (route == null) return false;
             var pipeCost = world.PipeCost(route.Count);
             var total = new ResourceCost(data.Resources.Count);
@@ -292,7 +309,7 @@ namespace Wasteland.Sim
 
             var builder = PickBuilder(deposit.Center);
             if (builder == null) return false;
-            Stamp(SimCommand.PlaceBuilding(Player, new[] { builder.Id }, refinery.TypeId, deposit.X, deposit.Y));
+            Stamp(SimCommand.PlaceBuilding(Player, new[] { builder.Id }, refinery.TypeId, rx, ry));
             return true;
         }
     }

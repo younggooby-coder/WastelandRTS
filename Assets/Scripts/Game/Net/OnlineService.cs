@@ -47,10 +47,11 @@ namespace Wasteland
         public Lobby Room { get; private set; }
         public readonly List<Lobby> Rooms = new List<Lobby>();
 
-        public const int MaxRoomPlayers = 2;
+        /// <summary>People per room (bots fill the other slots, up to MatchRoster.LobbyMax in all).</summary>
+        public const int MaxRoomPlayers = MatchRoster.LobbyMax;
         public static readonly int[] MapSizes = { 64, 80, 96, 128 };
 
-        const string KeyKind = "kind", KeyVersion = "ver", KeyState = "state", KeyMap = "map", KeyRelay = "relay", KeySeed = "seed", KeyMapType = "mtype";
+        const string KeyKind = "kind", KeyVersion = "ver", KeyState = "state", KeyMap = "map", KeyRelay = "relay", KeySeed = "seed", KeyMapType = "mtype", KeyRoster = "roster";
         const string KeyName = "name", KeyStatus = "status", KeyReady = "ready", KeyPing = "ping";
         const string KindRoom = "wasteland-room";
         const float GeneralRefresh = 2.5f, RoomsRefresh = 3f, RoomRefresh = 1.5f, PresenceEvery = 20f, HeartbeatEvery = 15f;
@@ -298,7 +299,8 @@ namespace Wasteland
                         { KeyMap, new DataObject(DataObject.VisibilityOptions.Public, mapSize.ToString()) },
                         { KeyMapType, new DataObject(DataObject.VisibilityOptions.Public, ((int)mapType).ToString()) },
                         { KeyRelay, new DataObject(DataObject.VisibilityOptions.Member, "") },
-                        { KeySeed, new DataObject(DataObject.VisibilityOptions.Public, UnityEngine.Random.Range(1, 1000000).ToString()) }
+                        { KeySeed, new DataObject(DataObject.VisibilityOptions.Public, UnityEngine.Random.Range(1, 1000000).ToString()) },
+                        { KeyRoster, new DataObject(DataObject.VisibilityOptions.Public, "T2|h:" + MyId + ":0") }
                     }
                 };
                 string nameToUse = string.IsNullOrWhiteSpace(roomName) ? PlayerName + "'s game" : roomName.Trim();
@@ -413,7 +415,90 @@ namespace Wasteland
         public static Wasteland.Sim.MapType MapTypeOf(Lobby l) =>
             Wasteland.Sim.MapTypes.Parse(int.TryParse(Get(l, KeyMapType), out int t) ? t : 0);
 
-        public bool CanStart => IsRoomHost && Room.Players.Count == MaxRoomPlayers && Room.Players.TrueForAll(IsReady) && !busy;
+        public bool CanStart
+        {
+            get
+            {
+                if (!IsRoomHost || busy || Room == null) return false;
+                var roster = RosterOf(Room);
+                return roster.Count >= 2 && roster.IsPlayable && Room.Players.TrueForAll(p => p.Id == MyId || IsReady(p));
+            }
+        }
+
+        // ---------- Roster: who plays, bots and teams ----------
+        // Kept in the room's data as "T<teams>|h:<lobby id>:<team>|b:<bot name>:<team>|..." in player order. The host
+        // edits it; when people join or leave, the host's next refresh fits them in (dropping bots if the room is full).
+
+        /// <summary>The room's line-up: people (with their lobby ids and names) and bots, each on a team.</summary>
+        public static MatchRoster RosterOf(Lobby room)
+        {
+            var roster = new MatchRoster();
+            if (room == null) return roster;
+            string text = Get(room, KeyRoster);
+            var parts = text.Length > 0 ? text.Split('|') : new string[0];
+            int teams = 2;
+            foreach (var part in parts)
+            {
+                if (part.StartsWith("T")) { int.TryParse(part.Substring(1), out teams); continue; }
+                var f = part.Split(':');
+                if (f.Length < 3) continue;
+                int.TryParse(f[2], out int team);
+                if (f[0] == "h")
+                {
+                    var player = room.Players.Find(x => x.Id == f[1]);
+                    if (player == null) continue; // left; the host's next refresh tidies up
+                    roster.Slots.Add(new MatchRoster.Slot { Id = f[1], Name = NameOf(player), Team = team });
+                }
+                else roster.Slots.Add(new MatchRoster.Slot { Bot = true, Name = f[1], Team = team });
+            }
+            // People not in the roster yet (just joined): at the end, on the next team round.
+            foreach (var p in room.Players)
+                if (!roster.Slots.Exists(x => x.Id == p.Id))
+                    roster.Slots.Add(new MatchRoster.Slot { Id = p.Id, Name = NameOf(p), Team = roster.Slots.Count % Math.Max(2, teams) });
+            // The host plays first (player 0).
+            int hostAt = roster.Slots.FindIndex(x => x.Id == room.HostId);
+            if (hostAt > 0) { var h = roster.Slots[hostAt]; roster.Slots.RemoveAt(hostAt); roster.Slots.Insert(0, h); }
+            while (roster.Slots.Count > MatchRoster.LobbyMax)
+            {
+                int bot = roster.Slots.FindLastIndex(x => x.Bot);
+                if (bot < 0) break;
+                roster.Slots.RemoveAt(bot);
+            }
+            roster.TeamCount = Math.Max(2, Math.Min(teams, Math.Max(2, roster.Count)));
+            foreach (var slot in roster.Slots) if (slot.Team >= roster.TeamCount) slot.Team %= roster.TeamCount;
+            return roster;
+        }
+
+        static string Encode(MatchRoster roster)
+        {
+            var sb = new System.Text.StringBuilder("T" + roster.TeamCount);
+            foreach (var slot in roster.Slots)
+                sb.Append('|').Append(slot.Bot ? "b:" + slot.Name.Replace(":", "").Replace("|", "") : "h:" + slot.Id).Append(':').Append(slot.Team);
+            return sb.ToString();
+        }
+
+        /// <summary>Host: change the line-up (add or remove a bot, move someone to another team, set the number of teams).</summary>
+        public async void EditRoster(Action<MatchRoster> edit)
+        {
+            if (!IsRoomHost || busy) return;
+            var roster = RosterOf(Room);
+            edit(roster);
+            await SaveRoster(roster);
+        }
+
+        async Task SaveRoster(MatchRoster roster)
+        {
+            busy = true;
+            try
+            {
+                Room = await LobbyService.Instance.UpdateLobbyAsync(Room.Id, new UpdateLobbyOptions
+                {
+                    Data = new Dictionary<string, DataObject> { { KeyRoster, new DataObject(DataObject.VisibilityOptions.Public, Encode(roster)) } }
+                });
+            }
+            catch (Exception e) { Message = Explain(e); }
+            finally { busy = false; }
+        }
 
         /// <summary>Host: open the Relay room, then (in Update) publish its join code to the room and load the match.</summary>
         public async void StartMatch()
@@ -432,8 +517,9 @@ namespace Wasteland
                         { KeyState, new DataObject(DataObject.VisibilityOptions.Public, "playing", DataObject.IndexOptions.S3) }
                     }
                 });
+                var roster = RosterOf(Room);
                 hostingSession = new LockstepSession(data.Hash) { MapType = MapTypeOf(Room) };
-                hostingSession.HostOnline(seed, MapOf(Room));
+                hostingSession.HostOnline(seed, MapOf(Room), roster);
                 relayPublished = false;
                 State = Phase.Starting;
                 await SetMyStatus("playing");
@@ -605,6 +691,12 @@ namespace Wasteland
             {
                 Room = await LobbyService.Instance.GetLobbyAsync(Room.Id);
                 ReadChat(Room, true);
+                if (IsRoomHost && !IsPlaying(Room))
+                {
+                    var roster = RosterOf(Room);
+                    string text = Encode(roster);
+                    if (text != Get(Room, KeyRoster)) await SaveRoster(roster);
+                }
                 if (!Room.Players.Exists(p => p.Id == MyId))
                 {
                     Room = null;
@@ -616,7 +708,7 @@ namespace Wasteland
                 {
                     // The host started: join its Relay room and go to the match.
                     var session = new LockstepSession(data.Hash);
-                    session.JoinOnline(Get(Room, KeyRelay));
+                    session.JoinOnline(Get(Room, KeyRelay), MyId);
                     await SetMyStatus("playing");
                     LaunchMatch(session);
                 }

@@ -44,7 +44,7 @@ namespace Wasteland.Sim
                 world.Step();
 
                 if (world.Tick % (30 * SimWorld.TicksPerSecond) != 0) continue;
-                for (int p = 0; p < SimWorld.PlayerCount; p++)
+                for (int p = 0; p < 2; p++)
                 {
                     Snapshot(world, p, out int workers, out int idle, out int vehicles, out int buildingCount, out int supply, out int demand);
                     int seconds = world.Tick / SimWorld.TicksPerSecond;
@@ -67,7 +67,7 @@ namespace Wasteland.Sim
             var problems = new List<string>();
             var factory = data.Building("factory");
             var refinery = data.Building(data.Source("gas_deposit").ExtractorKey);
-            for (int p = 0; p < SimWorld.PlayerCount; p++)
+            for (int p = 0; p < 2; p++)
             {
                 if (Completed(world, p, factory) < 1) problems.Add("player " + p + " never finished a factory");
                 if (Completed(world, p, refinery) < 2) problems.Add("player " + p + " never finished a second refinery");
@@ -87,7 +87,7 @@ namespace Wasteland.Sim
 
             var summary = new StringBuilder();
             summary.AppendLine((problems.Count == 0 ? "PASSED" : "FAILED") + " - seed " + seed + ", " + Minutes + " minutes, data " + data.Hash.ToString("X16"));
-            for (int p = 0; p < SimWorld.PlayerCount; p++)
+            for (int p = 0; p < 2; p++)
             {
                 summary.Append("  Player " + p + ": gathered");
                 foreach (var r in data.Resources) summary.Append(" " + world.Players[p].Gathered[r.Index] + " " + r.Key);

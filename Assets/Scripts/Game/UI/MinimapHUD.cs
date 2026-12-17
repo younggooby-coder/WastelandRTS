@@ -21,24 +21,123 @@ namespace Wasteland
         public RtsCamera rtsCamera;
         public Camera cam;
 
-        const float Margin = 10f;
         const float Border = 2f;
 
-        static Rect frame;      // whole minimap including the border, GUI coordinates (y down)
+        static Rect frame;      // the map itself including its border, GUI coordinates (y down)
+        static Rect console;    // the whole HUD block around it: header, button rail and map
         static bool visible;
 
-        /// <summary>The minimap's size on screen, for laying out other panels around it.</summary>
-        public static float Size => Mathf.Round(Mathf.Clamp(Screen.height * 0.24f, 150f, 280f));
+        static float Margin => HudKit.U(10);
+        static float Pad => HudKit.U(9);
+        static float Header => HudKit.U(28);
+        static float Rail => HudKit.U(46);
 
-        /// <summary>True if a screen point (Input System coordinates, y up) is over the minimap.</summary>
-        public static bool ContainsScreenPoint(Vector2 p) => visible && frame.Contains(new Vector2(p.x, Screen.height - p.y));
+        /// <summary>The map's size on screen.</summary>
+        public static float Size => Mathf.Round(Mathf.Clamp(Screen.height * 0.25f, 160f, 420f));
+
+        /// <summary>Screen width the minimap console takes from the right edge (other panels keep clear of it).</summary>
+        public static float ReservedWidth { get { HudKit.Begin(); return Size + 2f * Pad + Rail + Margin; } }
+
+        /// <summary>True if a screen point (Input System coordinates, y up) is over the minimap console.</summary>
+        public static bool ContainsScreenPoint(Vector2 p) => visible && console.Contains(new Vector2(p.x, Screen.height - p.y));
+
+        static bool OverMap(Vector2 p) => visible && frame.Contains(new Vector2(p.x, Screen.height - p.y));
+
+        // ---------- Console buttons (add more from anywhere with AddButton) ----------
+
+        /// <summary>A button on the minimap console's rail. Register with <see cref="AddButton"/>; same Id replaces.</summary>
+        public class HudButton
+        {
+            public string Id;                       // unique; adding a button with the same Id replaces it
+            public string Label;                    // short text on the button ("HQ"), used when there's no Icon
+            public Texture Icon;                    // optional picture instead of the label
+            public string Tooltip;                  // rich text
+            public string Hotkey;                   // shown as a key cap (display only: bind the key yourself)
+            public int Order;                       // smaller goes higher on the rail
+            public System.Action OnClick;
+            public System.Func<bool> IsActive;      // lit up (a toggle that's on)
+            public System.Func<bool> IsEnabled;     // greyed out and unclickable when false
+            public System.Func<string> Badge;       // small count in the corner; null or "" for none
+            public System.Func<bool> Alert;         // true: the button blinks with a yellow border to draw the eye
+        }
+
+        static readonly List<HudButton> buttons = new List<HudButton>();
+
+        public static void AddButton(HudButton b)
+        {
+            buttons.RemoveAll(x => x.Id == b.Id);
+            buttons.Add(b);
+            buttons.Sort((x, y) => x.Order.CompareTo(y.Order));
+        }
+
+        public static void RemoveButton(string id) => buttons.RemoveAll(x => x.Id == id);
+
+        void RegisterDefaultButtons()
+        {
+            AddButton(new HudButton
+            {
+                Id = "home", Label = "HQ", Order = 0,
+                Tooltip = "<b>Home</b>\nJump the camera to your Command HQ.",
+                OnClick = () =>
+                {
+                    var world = driver.World;
+                    if (world == null || rtsCamera == null) return;
+                    foreach (var b in world.Buildings)
+                        if (b.Owner == driver.LocalPlayer && b.IsComplete && b.Store != null) { rtsCamera.LookAt(Visuals.ToWorld(b.Center)); return; }
+                },
+            });
+        }
+
+        void DrawConsole(SimWorld world)
+        {
+            HudKit.Panel(console);
+            // Header: title on the left, match clock on the right.
+            var hs = HudKit.Style(11, true, HudKit.AccentDim, TextAnchor.MiddleLeft);
+            GUI.Label(new Rect(frame.x, console.y + HudKit.U(2), frame.width, Header - HudKit.U(2)), "TACTICAL MAP", hs);
+            int secs = world.Tick / SimWorld.TicksPerSecond;
+            GUI.Label(new Rect(frame.x, console.y + HudKit.U(2), frame.width, Header - HudKit.U(2)),
+                      (secs / 60).ToString("00") + ":" + (secs % 60).ToString("00"), HudKit.Style(13, true, HudKit.Text, TextAnchor.MiddleRight));
+            // Rail.
+            float bs = Rail - Pad, y = frame.y;
+            HudKit.Fill(new Rect(console.x + Rail + Pad / 2f - 1f, frame.y, 1f, frame.height), new Color(HudKit.PanelEdge.r, HudKit.PanelEdge.g, HudKit.PanelEdge.b, 0.5f));
+            foreach (var b in buttons)
+            {
+                var r = new Rect(console.x + Pad, y, bs, bs);
+                y += bs + HudKit.U(6);
+                bool enabled = b.IsEnabled == null || b.IsEnabled();
+                bool active = b.IsActive != null && b.IsActive();
+                bool hover = r.Contains(Event.current.mousePosition);
+                bool alert = b.Alert != null && b.Alert() && Mathf.Repeat(Time.unscaledTime, 1f) < 0.5f;
+                if (alert)
+                {
+                    // Blink: a yellow glow and border, on half of every second.
+                    HudKit.Round(new Rect(r.x - HudKit.U(4), r.y - HudKit.U(4), r.width + HudKit.U(8), r.height + HudKit.U(8)), new Color(1f, 0.82f, 0.2f, 0.28f), null, 9);
+                    HudKit.Round(new Rect(r.x - HudKit.U(2), r.y - HudKit.U(2), r.width + HudKit.U(4), r.height + HudKit.U(4)), new Color(1f, 0.85f, 0.22f, 1f), null, 7);
+                }
+                HudKit.Round(r, active ? new Color(0.3f, 0.22f, 0.09f, 0.97f) : hover && enabled ? HudKit.RaisedHover : HudKit.Raised,
+                             active ? HudKit.Accent : hover && enabled ? new Color(0.85f, 0.68f, 0.35f) : new Color(0.27f, 0.25f, 0.21f), 6);
+                GUI.color = new Color(1f, 1f, 1f, enabled ? 1f : 0.4f);
+                if (b.Icon != null) GUI.DrawTexture(new Rect(r.x + HudKit.U(5), r.y + HudKit.U(5), r.width - HudKit.U(10), r.height - HudKit.U(10)), b.Icon, ScaleMode.ScaleToFit);
+                else GUI.Label(new Rect(r.x, r.y + HudKit.U(4), r.width, r.height), b.Label, HudKit.Style(11.5f, true, active ? HudKit.Accent : HudKit.Text, TextAnchor.MiddleCenter));
+                GUI.color = Color.white;
+                string badge = b.Badge != null ? b.Badge() : null;
+                if (!string.IsNullOrEmpty(badge)) HudKit.Chip(r.xMax - HudKit.U(2), r.y + HudKit.U(2), HudKit.U(14), badge, HudKit.Accent, true);
+                string tip = b.Tooltip + (string.IsNullOrEmpty(b.Hotkey) ? "" : "   [" + b.Hotkey + "]");
+                if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none) && enabled && b.OnClick != null)
+                {
+                    GameAudio.PlayUi(UiSound.Click);
+                    b.OnClick();
+                }
+            }
+            HudKit.Tooltip(console);
+        }
 
         static readonly Color Ground = new Color(0.42f, 0.37f, 0.29f);
         static readonly Color RuinColor = new Color(0.22f, 0.2f, 0.18f);
         static readonly Color Unexplored = Color.black;
         static readonly Color ScrapColor = new Color(0.8f, 0.5f, 0.25f);
-        static readonly Color GasColor = new Color(0.45f, 0.85f, 0.45f);
-        static readonly Color IronColor = new Color(0.5f, 0.7f, 1f);
+        static readonly Color GasColor = new Color(0.04f, 0.04f, 0.04f); // gas deposits: black (crude-oil look)
+        static readonly Color SulfurColor = new Color(0.95f, 0.78f, 0.2f);
         static readonly Color RadioactiveColor = new Color(0.75f, 1f, 0.2f);
         static readonly Color PingColor = new Color(1f, 0.15f, 0.1f);
         static readonly Color ViewColor = new Color(1f, 1f, 1f, 0.9f);
@@ -63,6 +162,7 @@ namespace Wasteland
 
         void Start()
         {
+            RegisterDefaultButtons();
             driver.WorldChanged += OnWorldChanged;
         }
 
@@ -88,8 +188,11 @@ namespace Wasteland
 
         void Layout()
         {
+            HudKit.Begin();
             float s = Size;
-            frame = new Rect(Screen.width - s - Margin, Screen.height - s - Margin, s, s);
+            float w = Rail + s + Pad, h = Header + s + Pad;
+            console = new Rect(Screen.width - w - Margin, Screen.height - h - Margin, w, h);
+            frame = new Rect(console.x + Rail, console.y + Header, s, s);
         }
 
         // ---------- Input ----------
@@ -104,7 +207,7 @@ namespace Wasteland
             var mouse = Mouse.current;
             if (mouse == null) return;
             Vector2 m = mouse.position.ReadValue();
-            bool over = ContainsScreenPoint(m);
+            bool over = OverMap(m);   // the console's header and buttons are UI, not map
             var keyboard = Keyboard.current;
             bool shift = keyboard != null && keyboard.shiftKey.isPressed;
 
@@ -149,7 +252,9 @@ namespace Wasteland
             int me = driver.LocalPlayer;
             foreach (var shot in world.RecentShots)
             {
-                if (shot.Tick <= lastShotTick || shot.Owner == me) continue;
+                // Only shots at your own units and buildings: in a free-for-all, other players fighting each
+                // other is none of your alarm's business.
+                if (shot.Tick <= lastShotTick || shot.TargetOwner != me) continue;
                 Vector2 pos = new Vector2(shot.To.X.ToFloat(), shot.To.Y.ToFloat());
                 bool near = false;
                 foreach (var p in pings)
@@ -186,6 +291,7 @@ namespace Wasteland
                 {
                     int e = map.ElevationAt(x, y);
                     if (e > 0) terrain[y * map.Width + x] = Color.Lerp(new Color(0.36f, 0.27f, 0.19f), new Color(0.6f, 0.5f, 0.38f), (e - 1) / (float)(MapGrid.MaxElevation - 1));
+                    else if (map.FloorAt(x, y) > 0) terrain[y * map.Width + x] = Color.Lerp(terrain[y * map.Width + x], new Color(0.72f, 0.62f, 0.48f), Mathf.Clamp01(map.FloorAt(x, y) / 10f));
                 }
             // (Ruins, wrecks and deposits are resource nodes, drawn as markers - so a salvaged ruin vanishes.)
             drawnStamp = -1;
@@ -237,6 +343,7 @@ namespace Wasteland
 
             if (Event.current.type == EventType.Repaint) UpdateTexture();
 
+            DrawConsole(world);
             Fill(frame, new Color(0f, 0f, 0f, 0.85f));
             var r = MapRect;
             if (texture == null) return;
@@ -261,7 +368,9 @@ namespace Wasteland
                     continue;
                 }
                 float s = Mathf.Max(node.Type.HarvestedByWorkers ? 2f : 4f, tilePx * Mathf.Max(node.Width, node.Height));
-                Fill(new Rect(c.x - s / 2f, c.y - s / 2f, s, s), node.Type.HarvestedByWorkers ? ScrapColor : node.Type.Key == "radioactive_site" ? RadioactiveColor : node.Resource == null ? IronColor : GasColor);
+                if (node.Resource != null && !node.Type.HarvestedByWorkers) // black gas dot: a thin pale rim so it shows on dark ground
+                    Fill(new Rect(c.x - s / 2f - 1f, c.y - s / 2f - 1f, s + 2f, s + 2f), new Color(0.7f, 0.68f, 0.6f));
+                Fill(new Rect(c.x - s / 2f, c.y - s / 2f, s, s), node.Type.HarvestedByWorkers ? ScrapColor : node.Type.Key == "radioactive_site" ? RadioactiveColor : node.Resource == null ? SulfurColor : GasColor);
             }
 
             // Buildings: yours always; enemy ones once you've seen them.

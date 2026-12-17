@@ -339,7 +339,7 @@ namespace Wasteland
             }
             GUILayout.EndHorizontal();
             if (driver.Opponent != null) GUILayout.Label("Opponent: " + driver.Opponent.WavesSent + " attack waves sent", small);
-            if (world.Winner >= 0) GUILayout.Label("Match over: player " + world.Winner + " won.", label);
+            if (world.Winner >= 0) GUILayout.Label("Match over: team " + (world.Winner + 1) + " won.", label);
 
             MultiplayerSection();
 

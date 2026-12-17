@@ -14,9 +14,9 @@ namespace Wasteland
         SimDriver driver;
         GameObject selectionRing;
         GameObject engagedRing;
-        GameObject cargo;
-        Renderer cargoRenderer;
-        ResourceType shownCargo;
+        ScavengerModel scavenger; // workers: claw crane and tipping bed
+        static int maxCarry;      // biggest load any worker brings home (for how full the bed looks)
+        static GameData carryData; // the data maxCarry was worked out from (redone when the data is reloaded)
         Transform body;
         Transform rotor;   // helicopters
         Transform gatling; // scout bikes
@@ -42,9 +42,13 @@ namespace Wasteland
         {
             body = new GameObject("Body").transform;
             body.SetParent(transform, false);
-            BuildBody(body, Unit.Type, Unit.Owner, out cargo, out rotor);
-            if (cargo != null) cargoRenderer = cargo.GetComponent<Renderer>();
-            gatling = body.Find("Gatling");
+            if (Unit.Type.IsWorker)
+            {
+                var team = Visuals.PlayerColor(Unit.Owner);
+                scavenger = ScavengerModel.Build(body, team, team * 0.8f);
+            }
+            else BuildBody(body, Unit.Type, Unit.Owner, out _, out rotor);
+            gatling = body.Find("Gatling") ?? FindChild(body, "Gatling");   // the gun car's spins inside its turret
             turret = body.Find("Turret");
             chinGun = body.Find("Chin gun");
             var beaconT = body.Find("Beacon light");
@@ -52,13 +56,12 @@ namespace Wasteland
             muzzle = FindChild(body, "Muzzle");   // gun truck / tank turret, helicopter chin gun, bike Gatling or flamer nozzle
 
             float ring = Unit.Type.Radius.ToFloat() * 2f + 0.9f;
-            selectionRing = Visuals.Shape(PrimitiveType.Cylinder, transform, "Selection ring", new Vector3(0f, 0.03f, 0f),
-                new Vector3(ring, 0.01f, ring), new Color(0.45f, 0.95f, 0.4f));
+            // Selection: a hollow green ring at the unit's feet (lifted clear of roads and ground clutter).
+            selectionRing = Visuals.Ring(transform, "Selection ring", new Vector3(0f, 0.09f, 0f), ring, 0.16f, new Color(0.45f, 0.95f, 0.4f));
             selectionRing.SetActive(false);
 
             // Red ring while holding on attack-move because an enemy is in range (Phase 3 makes them fire).
-            engagedRing = Visuals.Shape(PrimitiveType.Cylinder, transform, "Engaged ring", new Vector3(0f, 0.02f, 0f),
-                new Vector3(ring + 0.5f, 0.01f, ring + 0.5f), new Color(0.95f, 0.3f, 0.25f));
+            engagedRing = Visuals.Ring(transform, "Engaged ring", new Vector3(0f, 0.08f, 0f), ring + 0.5f, 0.12f, new Color(0.95f, 0.3f, 0.25f));
             engagedRing.SetActive(false);
         }
 
@@ -74,41 +77,9 @@ namespace Wasteland
 
             if (type.IsWorker)
             {
-                // Scavenger: a little dump truck - cab up front, six wheels, a ribbed tipper bed; the heap in the bed
-                // shows what it's carrying.
-                Color glass = new Color(0.22f, 0.32f, 0.4f);
-                Visuals.Shape(PrimitiveType.Cube, body, "Chassis", new Vector3(0f, 0.42f, 0f), new Vector3(0.8f, 0.14f, 1.6f), dark);
-                float[] axles = { 0.55f, -0.3f, -0.6f };
-                foreach (float z in axles)
-                    for (int i = 0; i < 2; i++)
-                    {
-                        float x = i == 0 ? -0.42f : 0.42f;
-                        Visuals.Shape(PrimitiveType.Cylinder, body, "Wheel", new Vector3(x, 0.26f, z), new Vector3(0.46f, 0.1f, 0.46f), dark)
-                            .transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
-                        Visuals.Shape(PrimitiveType.Cylinder, body, "Hub", new Vector3(x * 1.03f, 0.26f, z), new Vector3(0.18f, 0.1f, 0.18f), metal)
-                            .transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
-                    }
-                // Cab.
-                Visuals.Shape(PrimitiveType.Cube, body, "Cab", new Vector3(0f, 0.8f, 0.55f), new Vector3(0.86f, 0.58f, 0.5f), team);
-                Visuals.Shape(PrimitiveType.Cube, body, "Windshield", new Vector3(0f, 0.92f, 0.805f), new Vector3(0.72f, 0.24f, 0.03f), glass);
-                Visuals.Shape(PrimitiveType.Cube, body, "Side window", new Vector3(-0.435f, 0.92f, 0.6f), new Vector3(0.02f, 0.2f, 0.28f), glass);
-                Visuals.Shape(PrimitiveType.Cube, body, "Side window", new Vector3(0.435f, 0.92f, 0.6f), new Vector3(0.02f, 0.2f, 0.28f), glass);
-                Visuals.Shape(PrimitiveType.Cube, body, "Grille", new Vector3(0f, 0.62f, 0.805f), new Vector3(0.6f, 0.2f, 0.03f), dark);
-                Visuals.Shape(PrimitiveType.Cube, body, "Bumper", new Vector3(0f, 0.42f, 0.86f), new Vector3(0.92f, 0.1f, 0.08f), metal);
-                Visuals.Shape(PrimitiveType.Cube, body, "Roof light", new Vector3(0f, 1.11f, 0.6f), new Vector3(0.3f, 0.05f, 0.08f), new Color(1f, 0.7f, 0.2f));
-                Visuals.Shape(PrimitiveType.Cylinder, body, "Exhaust stack", new Vector3(0.38f, 1.02f, 0.3f), new Vector3(0.07f, 0.3f, 0.07f), metal);
-                // Tipper bed: floor, ribbed sides, a tall headboard over the cab, tailgate.
-                Color bed = team * 0.8f;
-                Visuals.Shape(PrimitiveType.Cube, body, "Bed floor", new Vector3(0f, 0.6f, -0.27f), new Vector3(0.9f, 0.06f, 1.05f), bed);
-                Visuals.Shape(PrimitiveType.Cube, body, "Bed side", new Vector3(-0.43f, 0.8f, -0.27f), new Vector3(0.05f, 0.36f, 1.05f), bed);
-                Visuals.Shape(PrimitiveType.Cube, body, "Bed side", new Vector3(0.43f, 0.8f, -0.27f), new Vector3(0.05f, 0.36f, 1.05f), bed);
-                Visuals.Shape(PrimitiveType.Cube, body, "Headboard", new Vector3(0f, 0.92f, 0.25f), new Vector3(0.9f, 0.6f, 0.06f), bed);
-                Visuals.Shape(PrimitiveType.Cube, body, "Tailgate", new Vector3(0f, 0.78f, -0.79f), new Vector3(0.9f, 0.32f, 0.05f), team * 0.7f);
-                foreach (float z in new[] { -0.62f, -0.27f, 0.08f })
-                    for (int i = 0; i < 2; i++)
-                        Visuals.Shape(PrimitiveType.Cube, body, "Rib", new Vector3(i == 0 ? -0.465f : 0.465f, 0.8f, z), new Vector3(0.03f, 0.38f, 0.05f), metal);
-                cargo = Visuals.Shape(PrimitiveType.Cube, body, "Cargo", new Vector3(0f, 0.82f, -0.29f), new Vector3(0.78f, 0.32f, 0.92f), metal);
-                cargo.SetActive(false);
+                // Scavenger: a dump truck with a knuckle-boom grab crane and a tipping bed (see Models/ScavengerModel);
+                // live units animate it, portraits show it folded and empty.
+                ScavengerModel.Build(body, team, team * 0.8f);
             }
             else if (type.Key == "scout_bike")
             {
@@ -177,7 +148,7 @@ namespace Wasteland
         {
             // Enemies are only drawn while the local player can see them.
             var world = driver.World;
-            bool shown = Unit.Owner == driver.LocalPlayer || world == null || world.Setup.Scenario != Scenario.Sandbox ||
+            bool shown = Unit.Owner == driver.LocalPlayer || world == null || world.Setup.Scenario != Scenario.Sandbox || !FogView.ShowFog ||
                          world.IsVisible(driver.LocalPlayer, Unit.Position);
             if (body.gameObject.activeSelf != shown) body.gameObject.SetActive(shown);
 
@@ -188,7 +159,7 @@ namespace Wasteland
             {
                 // Aircraft climb smoothly over hills (and drop back down past them).
                 lift = Mathf.MoveTowards(lift, TerrainShape.FlyerLift(p.x, p.z), 7f * Time.deltaTime);
-                p.y = lift;
+                p.y += lift;
             }
             transform.position = p;
             body.rotation = Quaternion.RotateTowards(body.rotation, Facing(), 540f * Time.deltaTime);
@@ -210,16 +181,57 @@ namespace Wasteland
             bool engaged = Unit.Engaged && shown;
             if (engagedRing.activeSelf != engaged) engagedRing.SetActive(engaged);
 
-            if (cargo != null)
+            if (scavenger != null && world != null) AnimateScavenger(world);
+        }
+
+        /// <summary>
+        /// How long this unload takes, worked out the way the game does: the drop-off it's parked at, slower when that
+        /// network is short of power. So the dump animation lasts as long as the unload really does.
+        /// </summary>
+        Fix UnloadTimeHere(SimWorld world)
+        {
+            SimBuilding depot = null;
+            Fix best = Fix.MaxValue;
+            foreach (var b in world.Buildings)
             {
-                bool carrying = Unit.Cargo > 0 && Unit.CargoType != null;
-                if (cargo.activeSelf != carrying) cargo.SetActive(carrying);
-                if (carrying && shownCargo != Unit.CargoType)
-                {
-                    shownCargo = Unit.CargoType;
-                    cargoRenderer.sharedMaterial = Visuals.MakeMaterial(new Color(shownCargo.R, shownCargo.G, shownCargo.B));
-                }
+                if (b.Owner != Unit.Owner || !b.IsComplete || b.Type.DropOff.Count == 0) continue;
+                Fix d = FixVec2.SqrDistance(b.Center, Unit.Position);
+                if (d < best) { best = d; depot = b; }
             }
+            if (depot == null) return Fix.One;
+            var net = world.NetworkOf(depot);
+            Fix power = net != null ? net.PowerRatio : Fix.Zero;
+            return depot.Type.UnloadTime + (depot.Type.UnpoweredUnloadTime - depot.Type.UnloadTime) * (Fix.One - power);
+        }
+
+        /// <summary>What the scavenger's crane and bed should be doing: grabbing at a wreck, tipping at a drop-off, building.</summary>
+        void AnimateScavenger(SimWorld world)
+        {
+            if (carryData != world.Data)
+            {
+                carryData = world.Data;
+                maxCarry = 1;
+                foreach (var src in world.Data.Sources) if (src.Carry > maxCarry) maxCarry = src.Carry;
+            }
+            var order = Unit.CurrentOrder;
+            var action = ScavengerAction.Idle;
+            float unload = 0f;
+            if (Unit.Working && order != null)
+            {
+                if (Unit.UnloadProgress > Fix.Zero)
+                {
+                    action = ScavengerAction.Unloading;
+                    Fix total = UnloadTimeHere(world);
+                    unload = total > Fix.Zero ? Mathf.Clamp01((Unit.UnloadProgress / total).ToFloat()) : 1f;
+                }
+                else if (order.Type == OrderType.Gather)
+                    action = ScavengerAction.Harvesting;
+                else if (order.Type == OrderType.Construct || order.Type == OrderType.Repair)
+                    action = ScavengerAction.Building;
+            }
+            var ct = Unit.CargoType;
+            var color = ct != null ? new Color(ct.R, ct.G, ct.B) : new Color(0.42f, 0.4f, 0.37f);
+            scavenger.Tick(Time.deltaTime, action, Mathf.Clamp01(Unit.Cargo / (float)maxCarry), color, unload);
         }
 
         /// <summary>

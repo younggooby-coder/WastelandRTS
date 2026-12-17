@@ -46,8 +46,8 @@ namespace Wasteland
                 }
                 if (client.Seed != seed) return Fail(report, "client got seed " + client.Seed + ", host chose " + seed);
 
-                var a = new NetMatch(host, new SimWorld(MatchSetup.Sandbox(host.Seed, host.MapSize, host.MapType), data), 2);
-                var b = new NetMatch(client, new SimWorld(MatchSetup.Sandbox(client.Seed, client.MapSize, client.MapType), data), 2);
+                var a = new NetMatch(host, new SimWorld(host.CreateSetup(), data), 2);
+                var b = new NetMatch(client, new SimWorld(client.CreateSetup(), data), 2);
                 if (a.World.ComputeHash() != b.World.ComputeHash()) return Fail(report, "the two starting worlds differ");
 
                 var rng = new System.Random(seed);

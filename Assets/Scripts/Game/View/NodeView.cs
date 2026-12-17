@@ -5,7 +5,7 @@ namespace Wasteland
 {
     /// <summary>
     /// A resource node on the map. Wrecks come in size tiers and many kinds, and lose pieces in steps as they're
-    /// emptied, so a worked-out field is readable at a glance. Iron sites and gas deposits (SiteModels) keep their
+    /// emptied, so a worked-out field is readable at a glance. Sulfur sites and gas deposits (SiteModels) keep their
     /// ground staining but hide their detail once a building stands on them.
     /// </summary>
     public class NodeView : MonoBehaviour
@@ -35,10 +35,21 @@ namespace Wasteland
             return view;
         }
 
+        // Gas deposits, sulfur and radioactive sites are drawn at the size they were designed for (3 tiles) and scaled down to
+        // their footprint (1 tile now), a little over so they still read on the map.
+        const float SiteW = 3f;
+        void ShrinkToFootprint()
+        {
+            float k = Mathf.Max(Node.Width, Node.Height) / SiteW * 1.3f;
+            if (k < 1f) body.localScale = new Vector3(k, k, k);
+        }
+
         void Build(MapGrid map)
         {
             float tile = MapGrid.TileSize.ToFloat();
-            transform.position = new Vector3((Node.X + Node.Width / 2f) * tile, 0f, (Node.Y + Node.Height / 2f) * tile);
+            float px = (Node.X + Node.Width / 2f) * tile, pz = (Node.Y + Node.Height / 2f) * tile;
+            TerrainShape.Ensure(map);
+            transform.position = new Vector3(px, TerrainShape.HeightAt(px, pz), pz); // up on a mesa if it's on one
             var rng = new System.Random(Node.Id * 7919);
 
             body = new GameObject("Body").transform;
@@ -63,32 +74,36 @@ namespace Wasteland
             {
                 // Scrap: a wreck picked by size tier (from its starting amount) and a stable per-node seed,
                 // so a field reads as a junkyard and big piles look big. See ScrapModels.
-                body.localRotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f);
-                pile = ScrapModels.BuildWreck(body, Node.Id * 7919 + Node.X * 131 + Node.Y * 977, Node.Max);
+                // A 3-tile wreck is a school bus lying along its long side; 1-tile wrecks face any way.
+                bool bus = Node.Width * Node.Height > 1;
+                body.localRotation = Quaternion.Euler(0f, bus ? (Node.Width > Node.Height ? 90f : 0f) : (float)rng.NextDouble() * 360f, 0f);
+                pile = ScrapModels.BuildWreck(body, Node.Id * 7919 + Node.X * 131 + Node.Y * 977, Node.Max, bus);
             }
             else if (Node.Type.Key == "radioactive_site")
             {
                 // A contaminated waste dump (detail hidden once a building stands on it). See SiteModels.
-                site = SiteModel.RadioactiveSite(body, Node.Width * tile, Node.Height * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                site = SiteModel.RadioactiveSite(body, SiteW * tile, SiteW * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                ShrinkToFootprint();
                 wellhead = site.Detail;
             }
             else if (Node.Resource == null)
             {
-                // An iron ore deposit (detail hidden once an upgrade building stands on it). See SiteModels.
-                site = SiteModel.IronSite(body, Node.Width * tile, Node.Height * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                // A steaming sulfur field (detail hidden once an upgrade building stands on it). See SiteModels.
+                site = SiteModel.SulfurSite(body, SiteW * tile, SiteW * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                ShrinkToFootprint();
                 wellhead = site.Detail;
             }
             else
             {
                 // A natural gas seep with bubbles and gas wisps (detail hidden once a refinery stands on it).
-                site = SiteModel.GasDeposit(body, Node.Width * tile, Node.Height * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                site = SiteModel.GasDeposit(body, SiteW * tile, SiteW * tile, Node.Id * 7919 + Node.X * 31 + Node.Y * 17);
+                ShrinkToFootprint();
                 wellhead = site.Detail;
             }
 
             // Selection: a yellow ring around the footprint (not scaled with the shrinking wreck).
             float size = Mathf.Max(Node.Width, Node.Height) * tile * 1.5f + 0.8f;
-            selectionRing = Visuals.Shape(PrimitiveType.Cylinder, transform, "Selection ring", new Vector3(0f, 0.04f, 0f),
-                new Vector3(size, 0.01f, size), new Color(0.95f, 0.8f, 0.35f));
+            selectionRing = Visuals.Ring(transform, "Selection ring", new Vector3(0f, 0.09f, 0f), size, 0.2f, new Color(0.95f, 0.8f, 0.35f));
             selectionRing.SetActive(false);
         }
 

@@ -13,10 +13,21 @@ namespace Wasteland
     {
         public Vector3 LampPos;
         Transform door;
+        Transform[] doors;   // the Blender model's roll-up doors (all three open while training)
         float doorTop, doorHeight, open;
 
         public static FactoryModel Build(Transform f, float w, float d, Color team)
         {
+            if (ImportedModel.Available("Factory")) return BuildImported(f, w, d, team);
+            if (d < 2.99f)
+            {
+                // Laid out for 3 tiles of depth: build it at that depth and squash it to fit the footprint.
+                var squash = Group(f, "Squash", Vector3.zero);
+                squash.localScale = new Vector3(1f, 1f, d / 3f);
+                var sm = Build(squash, w, 3f, team);
+                sm.LampPos = Vector3.Scale(sm.LampPos, squash.localScale);
+                return sm;
+            }
             var m = new FactoryModel();
             float hw = w / 2f, hd = d / 2f;
             Color tin = new Color(0.5f, 0.48f, 0.43f), tinDark = new Color(0.4f, 0.38f, 0.34f);
@@ -171,6 +182,32 @@ namespace Wasteland
             return m;
         }
 
+        /// <summary>
+        /// The Blender factory (Art/Garage.blend): a vehicle depot with three roll-up bays, a flat centre section with
+        /// roof clutter and lattice masts. Doors are regrouped at their top hinge so they roll up by scaling.
+        /// </summary>
+        static FactoryModel BuildImported(Transform f, float w, float d, Color team)
+        {
+            var m = new FactoryModel();
+            float k = Mathf.Min(w / 4f, d / 2f);   // modelled 4 x 2 units; scaled to the footprint
+            var root = ImportedModel.Spawn("Factory", f, k, 180f);
+            var groups = new System.Collections.Generic.List<Transform> { root };
+            var list = new System.Collections.Generic.List<Transform>();
+            foreach (var n in new[] { "Door", "Door.001", "Door.002" })
+            {
+                var t = ImportedModel.FindDeep(root, n);
+                if (t == null) continue;
+                var g = ImportedModel.Regroup(t, f, "Roll door " + list.Count);
+                list.Add(g);
+                groups.Add(g);
+            }
+            m.doors = list.ToArray();
+            ImportedModel.Finish("Factory", team, groups.ToArray());
+            m.LampPos = new Vector3(1.7f, 1.2f, -0.5f) * k;   // on the side office's roof
+            m.Pose();
+            return m;
+        }
+
         /// <summary>busy: the factory is training something; the left bay's door rolls up.</summary>
         public void Tick(float dt, bool busy)
         {
@@ -185,6 +222,12 @@ namespace Wasteland
 
         void Pose()
         {
+            if (doors != null)
+            {
+                float k = 1f - 0.85f * Mathf.SmoothStep(0f, 1f, open);
+                foreach (var d in doors) d.localScale = new Vector3(1f, k, 1f);
+                return;
+            }
             float h = doorHeight * (1f - 0.85f * Mathf.SmoothStep(0f, 1f, open));
             door.localScale = new Vector3(1f, h, 1f);
         }

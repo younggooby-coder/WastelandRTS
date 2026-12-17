@@ -95,7 +95,7 @@ namespace Wasteland
         void Start()
         {
             if (cam == null) cam = Camera.main;
-            clickMarker = new ClickMarker(); // converging arrows where you give an order
+            clickMarker = new ClickMarker(); // a reticle (move) or snapping brackets (attack) where you give an order
 
             ghost = Visuals.Shape(PrimitiveType.Cube, null, "Placement ghost", Vector3.zero, Vector3.one, MoveColor);
             ghostRenderer = ghost.GetComponent<Renderer>();
@@ -106,6 +106,8 @@ namespace Wasteland
             {
                 ClearSelection();
                 controlGroups.Clear();
+                autoGroups.Clear();
+                seenUnits.Clear();
                 CancelMode();
             };
         }
@@ -124,6 +126,7 @@ namespace Wasteland
             bool ctrl = keyboard != null && keyboard.ctrlKey.isPressed;
             bool hasGround = GroundPoint(m, out var ground);
 
+            JoinNewUnits();
             UpdatePlacementPreview(hasGround, ground);
 
             // ----- Mouse -----
@@ -191,8 +194,10 @@ namespace Wasteland
                     case Mode.PipeEnd:
                         if (hasGround && TileOf(ground, out int ex, out int ey) && PreviewPipeValid)
                         {
-                            bool vertical = PipeVerticalFirst(ex, ey);
-                            IssueAck(SimCommand.BuildLine(driver.LocalPlayer, Workers(), Laying, pipeStartX, pipeStartY, ex, ey, vertical, shift));
+                            bool diagonal = LineDiagonal;
+                            bool vertical = diagonal ? false : PipeVerticalFirst(ex, ey);
+                            bool routed = diagonal && Laying == LineKind.Pipe; // pipes find their own way round obstacles
+                            IssueAck(SimCommand.BuildLine(driver.LocalPlayer, Workers(), Laying, pipeStartX, pipeStartY, ex, ey, vertical, shift, diagonal, routed));
                             if (shift) { pipeStartX = ex; pipeStartY = ey; } // keep laying from the end
                             else CancelMode();
                         }
@@ -222,17 +227,18 @@ namespace Wasteland
             }
 
             // ----- Keyboard -----
-            if (keyboard != null && !ChatHUD.IsTyping) HandleKeys(keyboard, shift, ctrl); // typing in chat: no hotkeys
+            if (keyboard != null && !ChatHUD.IsTyping && !InGameMenu.IsOpen) HandleKeys(keyboard, shift, ctrl); // typing in chat or in the menu: no hotkeys
 
             PruneSelection();
             UpdateMarker();
             UpdateFlash();
-            lines.Draw(World, selected);
+            lines.Draw(World, selected, shift); // end-spot rings; the routes themselves only while Shift is held (queuing)
         }
 
         void HandleKeys(Keyboard keyboard, bool shift, bool ctrl)
         {
-            if (keyboard.escapeKey.wasPressedThisFrame) CancelMode();
+            // Escape is InGameMenu's: it cancels a placement or targeting mode first, then opens the menu.
+            bool alt = keyboard.altKey.isPressed;
 
             bool haveWorkers = Workers().Count > 0;
             bool haveUnits = selected.Count > 0;
@@ -278,14 +284,15 @@ namespace Wasteland
             for (int n = 1; n <= 9; n++)
             {
                 if (!keyboard[(Key)((int)Key.Digit1 + n - 1)].wasPressedThisFrame) continue;
-                if (ctrl) SetGroup(n, false);
+                if (alt && AnyTrainerSelected()) SetAutoGroup(n); // Alt+number: this building's new units join group n
+                else if (ctrl) SetGroup(n, false);
                 else if (shift) SetGroup(n, true);
                 else RecallGroup(n);
             }
 
             if (keyboard.tabKey.wasPressedThisFrame && driver.Net == null) // in a network match you are who you are
             {
-                driver.LocalPlayer = (driver.LocalPlayer + 1) % SimWorld.PlayerCount;
+                driver.LocalPlayer = (driver.LocalPlayer + 1) % World.PlayerCount;
                 ClearSelection();
                 CancelMode();
                 GameLog.Write("Now controlling player " + driver.LocalPlayer);
@@ -592,53 +599,118 @@ namespace Wasteland
 
         // ---------- Target flash: a blinking outline around the building (or wreck, or pipe) an order was given on ----------
 
+        // ---------- Target outline ----------
+        // What you just ordered an attack on (or a worker onto) gets a glowing outline on the ground round it: a
+        // building or tile gets a rectangle, a unit a ring. It holds about 1.2 s, pulsing, then fades. Glowing and
+        // drawn over the ground (and raised on mesas), so it reads even under a big building.
+
         GameObject flash;
         Transform[] flashBars;
+        Transform flashRing;
+        Material flashMat, flashGlowMat;
+        Color flashColor;
         float flashTime = -10f;
+        int flashUnitId;
+        const float FlashSeconds = 1.2f;
+
+        void EnsureFlash()
+        {
+            if (flash != null) return;
+            flash = new GameObject("Order target outline");
+            var shader = Shader.Find("Sprites/Default");
+            flashMat = new Material(shader) { renderQueue = 3100 };
+            flashGlowMat = new Material(shader) { renderQueue = 3099 };
+            flashBars = new Transform[8];
+            for (int i = 0; i < 8; i++)
+            {
+                var bar = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                Object.Destroy(bar.GetComponent<Collider>());
+                bar.name = i < 4 ? "Edge" : "Edge glow";
+                bar.transform.SetParent(flash.transform, false);
+                var r = bar.GetComponent<Renderer>();
+                r.sharedMaterial = i < 4 ? flashMat : flashGlowMat;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                flashBars[i] = bar.transform;
+            }
+            var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.Destroy(ring.GetComponent<Collider>());
+            ring.transform.SetParent(flash.transform, false);
+            ring.GetComponent<Renderer>().sharedMaterial = flashGlowMat;
+            flashRing = ring.transform;
+            flash.SetActive(false);
+        }
 
         void FlashArea(int x, int y, int w, int h, Color color)
         {
-            if (flash == null)
-            {
-                flash = new GameObject("Order target flash");
-                flashBars = new Transform[4];
-                for (int i = 0; i < 4; i++) flashBars[i] = Visuals.Shape(PrimitiveType.Cube, flash.transform, "Edge", Vector3.zero, Vector3.one, color).transform;
-            }
-            float t = MapGrid.TileSize.ToFloat(), pad = 0.35f, thick = 0.22f, yv = 0.08f;
+            EnsureFlash();
+            flashUnitId = 0;
+            float t = MapGrid.TileSize.ToFloat(), pad = 0.4f, thick = 0.26f;
             float x0 = x * t - pad, z0 = y * t - pad, x1 = (x + w) * t + pad, z1 = (y + h) * t + pad;
             float cx = (x0 + x1) / 2f, cz = (z0 + z1) / 2f, wx = x1 - x0, wz = z1 - z0;
-            flashBars[0].position = new Vector3(cx, yv, z0); flashBars[0].localScale = new Vector3(wx + thick, 0.08f, thick);
-            flashBars[1].position = new Vector3(cx, yv, z1); flashBars[1].localScale = new Vector3(wx + thick, 0.08f, thick);
-            flashBars[2].position = new Vector3(x0, yv, cz); flashBars[2].localScale = new Vector3(thick, 0.08f, wz + thick);
-            flashBars[3].position = new Vector3(x1, yv, cz); flashBars[3].localScale = new Vector3(thick, 0.08f, wz + thick);
-            var mat = Visuals.MakeMaterial(color);
-            foreach (var bar in flashBars) bar.GetComponent<Renderer>().sharedMaterial = mat;
+            float yv = TerrainShape.HeightAt(cx, cz) + 0.12f;
+            for (int g = 0; g < 2; g++)
+            {
+                float th = g == 0 ? thick : thick * 2.6f, hgt = g == 0 ? 0.14f : 0.06f;
+                int o = g * 4;
+                flashBars[o + 0].position = new Vector3(cx, yv, z0); flashBars[o + 0].localScale = new Vector3(wx + th, hgt, th);
+                flashBars[o + 1].position = new Vector3(cx, yv, z1); flashBars[o + 1].localScale = new Vector3(wx + th, hgt, th);
+                flashBars[o + 2].position = new Vector3(x0, yv, cz); flashBars[o + 2].localScale = new Vector3(th, hgt, wz + th);
+                flashBars[o + 3].position = new Vector3(x1, yv, cz); flashBars[o + 3].localScale = new Vector3(th, hgt, wz + th);
+            }
+            foreach (var bar in flashBars) bar.gameObject.SetActive(true);
+            flashRing.gameObject.SetActive(false);
+            flashColor = color;
+            flashTime = Time.unscaledTime;
+        }
+
+        void FlashUnit(SimUnit u, Color color)
+        {
+            EnsureFlash();
+            flashUnitId = u.Id;
+            foreach (var bar in flashBars) bar.gameObject.SetActive(false);
+            flashRing.gameObject.SetActive(true);
+            flashColor = color;
             flashTime = Time.unscaledTime;
         }
 
         void FlashBuilding(SimBuilding b, Color color) => FlashArea(b.X, b.Y, b.Type.Width, b.Type.Height, color);
 
-        /// <summary>Flashes whatever an attack was ordered on: an enemy building or pipe tile (units don't need it).</summary>
+        /// <summary>Outlines whatever an attack was ordered on: an enemy building or pipe tile, or a ring under a unit.</summary>
         void FlashTarget(int targetId)
         {
             if (targetId > 0 && World.TryGetBuilding(targetId, out var b)) FlashBuilding(b, AttackColor);
+            else if (targetId > 0 && World.TryGetUnit(targetId, out var u)) FlashUnit(u, AttackColor);
             else if (World.DecodeTileTarget(targetId, out _, out int t)) FlashArea(t % World.Map.Width, t / World.Map.Width, 1, 1, AttackColor);
         }
 
-        /// <summary>Three quick blinks over about 0.75 s.</summary>
+        /// <summary>Pulses (two beats) and fades over FlashSeconds; a unit's ring follows the unit.</summary>
         void UpdateFlash()
         {
             if (flash == null) return;
             float age = Time.unscaledTime - flashTime;
-            bool show = age < 0.75f && Mathf.Repeat(age, 0.25f) < 0.16f;
+            bool show = age < FlashSeconds;
             if (flash.activeSelf != show) flash.SetActive(show);
+            if (!show) return;
+            float pulse = 0.65f + 0.35f * Mathf.Cos(age * Mathf.PI * 2f / 0.4f);
+            float fade = age < FlashSeconds - 0.35f ? 1f : (FlashSeconds - age) / 0.35f;
+            var bright = Color.Lerp(flashColor, Color.white, 0.25f);
+            flashMat.color = new Color(bright.r, bright.g, bright.b, fade * (0.7f + 0.3f * pulse));
+            flashGlowMat.color = new Color(flashColor.r, flashColor.g, flashColor.b, fade * 0.35f * pulse);
+            if (flashUnitId != 0)
+            {
+                if (World == null || !World.TryGetUnit(flashUnitId, out var u)) { flash.SetActive(false); flashTime = -10f; return; }
+                var p = Visuals.ToWorld(u.Position, u.Type.Flying ? 0.1f : 0.1f);
+                float r = u.Type.Radius.ToFloat() * 2f + 0.9f;
+                flashRing.position = p;
+                flashRing.localScale = new Vector3(r * (1f + 0.08f * pulse), 0.02f, r * (1f + 0.08f * pulse));
+            }
         }
 
-        // Order marker colours (League-style: bright green move, red attack, gold for work orders).
+        // Order marker colours: bright green move, red attack, gold for work orders.
         static readonly Color MarkMove = new Color(0.3f, 1f, 0.45f), MarkAttack = new Color(1f, 0.22f, 0.18f);
 
         void Mark(Vector3 point, Color color) =>
-            clickMarker.Show(point, color == MoveColor ? MarkMove : color == AttackColor ? MarkAttack : color);
+            clickMarker.Show(point, color == MoveColor ? MarkMove : color == AttackColor ? MarkAttack : color, color == AttackColor);
 
         // ---------- Placement previews ----------
 
@@ -650,8 +722,13 @@ namespace Wasteland
                 if (Placing.BuiltOn != null)
                 {
                     // Extractors snap onto the free deposit under (or right next to) the cursor.
+                    // A small site (1x1) can sit under any part of the footprint: it follows the cursor, kept over the site.
                     var node = NearestFreeSource(tx, ty, Placing.BuiltOn);
-                    if (node != null) { x = node.X; y = node.Y; }
+                    if (node != null)
+                    {
+                        x = Mathf.Clamp(x, node.X + node.Width - Placing.Width, node.X);
+                        y = Mathf.Clamp(y, node.Y + node.Height - Placing.Height, node.Y);
+                    }
                 }
                 ghostX = x;
                 ghostY = y;
@@ -680,7 +757,8 @@ namespace Wasteland
                 else foreach (var p in pipePreview) if (p.activeSelf) p.SetActive(false);
                 float tile = MapGrid.TileSize.ToFloat();
                 ghost.SetActive(true);
-                ghost.transform.position = new Vector3((x + Placing.Width / 2f) * tile, 0.4f, (y + Placing.Height / 2f) * tile);
+                float gx = (x + Placing.Width / 2f) * tile, gz = (y + Placing.Height / 2f) * tile;
+                ghost.transform.position = new Vector3(gx, 0.4f + TerrainShape.HeightAt(gx, gz), gz);
                 ghost.transform.localScale = new Vector3(Placing.Width * tile - 0.2f, 0.8f, Placing.Height * tile - 0.2f);
                 ghostRenderer.sharedMaterial = Visuals.MakeMaterial(ghostValid ? MoveColor : AttackColor);
             }
@@ -688,7 +766,16 @@ namespace Wasteland
 
             if (CurrentMode == Mode.PipeEnd && hasGround && TileOf(point, out int ex, out int ey))
             {
-                var path = SimWorld.PipePath(World.Map, pipeStartX, pipeStartY, ex, ey, PipeVerticalFirst(ex, ey));
+                List<int> path;
+                bool noRoute = false;
+                if (Laying == LineKind.Pipe && LineDiagonal)
+                {
+                    // Pipes route round whatever's in the way (worked out again only when the ends or the map change).
+                    path = RoutedPreview(ex, ey);
+                    if (path == null) { noRoute = true; path = SimWorld.DiagonalPath(World.Map, pipeStartX, pipeStartY, ex, ey, false); }
+                }
+                else path = LineDiagonal ? SimWorld.DiagonalPath(World.Map, pipeStartX, pipeStartY, ex, ey, false)
+                                         : SimWorld.PipePath(World.Map, pipeStartX, pipeStartY, ex, ey, PipeVerticalFirst(ex, ey));
                 if (Laying == LineKind.Wall)
                 {
                     // Walls build whatever they can: green where a tile goes up, red where something's in the way.
@@ -701,7 +788,8 @@ namespace Wasteland
                 }
                 else
                 {
-                    PreviewPipeValid = World.CheckLine(Laying, driver.LocalPlayer, path, out int newTiles) &&
+                    int newTiles = 0;
+                    PreviewPipeValid = !noRoute && World.CheckLine(Laying, driver.LocalPlayer, path, out newTiles) &&
                                        World.CanPayForConstruction(driver.LocalPlayer, World.LineCost(Laying, newTiles));
                     PreviewPipeTiles = newTiles;
                     PreviewWallBlocked = 0;
@@ -719,6 +807,24 @@ namespace Wasteland
             }
         }
 
+        int routeSX = -1, routeSY, routeEX, routeEY, routeStamp = -1;
+        List<int> routeCache;
+
+        /// <summary>The routed pipe for the preview, cached until the ends or the pipes/buildings change.</summary>
+        List<int> RoutedPreview(int ex, int ey)
+        {
+            int stamp = World.PipeVersion * 31 + World.Buildings.Count;
+            if (routeSX != pipeStartX || routeSY != pipeStartY || routeEX != ex || routeEY != ey || routeStamp != stamp)
+            {
+                routeSX = pipeStartX; routeSY = pipeStartY; routeEX = ex; routeEY = ey; routeStamp = stamp;
+                routeCache = World.RoutePipe(driver.LocalPlayer, pipeStartX, pipeStartY, ex, ey);
+            }
+            return routeCache;
+        }
+
+        /// <summary>Pipes, roads and walls run straight and at 45 degrees by default; hold Ctrl for the old L-shaped line.</summary>
+        static bool LineDiagonal => Keyboard.current == null || !Keyboard.current.ctrlKey.isPressed;
+
         bool PipeVerticalFirst(int ex, int ey) => Mathf.Abs(ey - pipeStartY) > Mathf.Abs(ex - pipeStartX);
 
         void DrawPipePreview(List<int> path, bool valid, bool perTileWall = false)
@@ -734,7 +840,8 @@ namespace Wasteland
                 var p = pipePreview[i];
                 int t = path[i];
                 p.SetActive(true);
-                p.transform.position = new Vector3((t % World.Map.Width + 0.5f) * tile, 0.08f, (t / World.Map.Width + 0.5f) * tile);
+                float px = (t % World.Map.Width + 0.5f) * tile, pz = (t / World.Map.Width + 0.5f) * tile;
+                p.transform.position = new Vector3(px, 0.08f + TerrainShape.HeightAt(px, pz), pz);
                 p.GetComponent<Renderer>().sharedMaterial = perTileWall ? (World.WallTileState(driver.LocalPlayer, t) < 0 ? bad : good) : mat;
             }
             for (int i = path.Count; i < pipePreview.Count; i++) if (pipePreview[i].activeSelf) pipePreview[i].SetActive(false);
@@ -814,7 +921,7 @@ namespace Wasteland
             float bestDistance = FlyerPickPixels;
             foreach (var view in worldView.Views)
             {
-                if (!view.Unit.Type.Flying || (view.Unit.Owner == me) == enemies) continue;
+                if (!view.Unit.Type.Flying || World.AreAllies(view.Unit.Owner, me) == enemies) continue;
                 if (enemies && !World.IsVisible(me, view.Unit.Position)) continue;
                 Vector3 s = cam.WorldToScreenPoint(view.PickPoint);
                 if (s.z <= 0f) continue;
@@ -859,7 +966,7 @@ namespace Wasteland
             float bestDistance = float.MaxValue;
             foreach (var view in worldView.Views)
             {
-                if (view.Unit.Owner == me || !World.IsVisible(me, view.Unit.Position)) continue;
+                if (World.AreAllies(view.Unit.Owner, me) || !World.IsVisible(me, view.Unit.Position)) continue;
                 float d = Vector3.Distance(Flat(view.transform.position), point);
                 if (d < view.Unit.Type.Radius.ToFloat() + 1.2f && d < bestDistance) { best = view; bestDistance = d; }
             }
@@ -867,7 +974,7 @@ namespace Wasteland
 
             if (!World.Map.InBounds(tx, ty)) return 0;
             int bid = World.BuildingIdAt(tx, ty);
-            if (bid != 0 && World.TryGetBuilding(bid, out var b) && b.Owner != me && World.IsExplored(me, tx, ty)) return b.Id;
+            if (bid != 0 && World.TryGetBuilding(bid, out var b) && !World.AreAllies(b.Owner, me) && World.IsExplored(me, tx, ty)) return b.Id;
 
             // Pipes are neutral: never targeted by a right-click or attack-move, only on purpose with F.
             return 0;
@@ -1097,6 +1204,63 @@ namespace Wasteland
             }
             lastGroupTapped = n;
             lastGroupTapTime = Time.unscaledTime;
+        }
+
+        // ---------- Auto-join: a building's new units go straight into a control group ----------
+
+        readonly Dictionary<int, int> autoGroups = new Dictionary<int, int>(); // building id -> group number (local only)
+        readonly HashSet<int> seenUnits = new HashSet<int>();
+
+        /// <summary>The control group this building's new units join (0 = none).</summary>
+        public int AutoGroupOf(int buildingId) => autoGroups.TryGetValue(buildingId, out int n) ? n : 0;
+
+        /// <summary>
+        /// New units from the selected production buildings join group n (0 stops it). Picking the number they
+        /// already use switches it off.
+        /// </summary>
+        public void SetAutoGroup(int n)
+        {
+            var trainers = new List<int>();
+            bool allAlready = true;
+            foreach (int id in selectedBuildings)
+                if (World.TryGetBuilding(id, out var b) && b.Owner == driver.LocalPlayer && b.Type.Trains.Count > 0)
+                {
+                    trainers.Add(id);
+                    if (AutoGroupOf(id) != n) allAlready = false;
+                }
+            if (trainers.Count == 0) return;
+            if (allAlready) n = 0;
+            foreach (int id in trainers)
+            {
+                if (n == 0) autoGroups.Remove(id);
+                else autoGroups[id] = n;
+            }
+            GameLog.Write(n == 0 ? "Auto-join off" : "New units join group " + n);
+        }
+
+        bool AnyTrainerSelected()
+        {
+            foreach (int id in selectedBuildings)
+                if (World.TryGetBuilding(id, out var b) && b.Owner == driver.LocalPlayer && b.Type.Trains.Count > 0) return true;
+            return false;
+        }
+
+        /// <summary>Puts freshly trained units into their building's auto-join group.</summary>
+        void JoinNewUnits()
+        {
+            if (World == null) return;
+            foreach (var view in worldView.Views)
+            {
+                var u = view.Unit;
+                if (!seenUnits.Add(u.Id)) continue;
+                if (u.Owner != driver.LocalPlayer || u.TrainedAt == 0 || !autoGroups.TryGetValue(u.TrainedAt, out int n)) continue;
+                if (!controlGroups.TryGetValue(GroupKey(n), out var group))
+                {
+                    group = new List<int>();
+                    controlGroups[GroupKey(n)] = group;
+                }
+                if (!group.Contains(u.Id)) group.Add(u.Id);
+            }
         }
 
         public int GroupSize(int n) =>

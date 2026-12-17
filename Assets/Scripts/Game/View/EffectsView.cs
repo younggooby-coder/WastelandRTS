@@ -37,7 +37,7 @@ namespace Wasteland
             var shader = Shader.Find("Sprites/Default");
             if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
             tracerMaterial = new Material(shader);
-            upgradeMarker = new ClickMarker();
+            upgrades = new UpgradeEffects();
         }
 
         void LateUpdate()
@@ -48,6 +48,7 @@ namespace Wasteland
             {
                 seenWorld = world;
                 lastShotTick = lastDeathTick = lastUpgradeTick = world.Tick - 1;
+                upgrades?.Clear();
             }
             int me = driver.LocalPlayer;
 
@@ -91,14 +92,15 @@ namespace Wasteland
             }
             lastDeathTick = newestDeath;
 
-            // Units picking up upgrades at a Command HQ or Repair bay: a quick yellow-green ring.
+            // Units picking up upgrades at a Command HQ or Repair bay: beam, light column, rising chevrons and a label.
             foreach (var e in world.RecentUpgrades)
             {
                 if (e.Tick <= lastUpgradeTick || !world.TryGetUnit(e.UnitId, out var uu)) continue;
                 if (uu.Owner != me && !world.IsVisible(me, uu.Position) && world.Setup.Scenario == Scenario.Sandbox) continue;
-                upgradeMarker.Show(Visuals.ToWorld(uu.Position, 0f), new Color(0.75f, 1f, 0.3f));
+                upgrades.Spawn(e);
             }
             if (world.RecentUpgrades.Count > 0) lastUpgradeTick = world.RecentUpgrades[world.RecentUpgrades.Count - 1].Tick;
+            upgrades.Update(world);
 
             DrawRepairBeams(world, me);
             Animate();
@@ -106,7 +108,7 @@ namespace Wasteland
 
         WorldView worldView;
         int lastUpgradeTick = -1;
-        ClickMarker upgradeMarker;
+        UpgradeEffects upgrades;
 
         /// <summary>Where a unit's gun is right now (its model's barrel tip), if its model marks one.</summary>
         bool MuzzleOf(int unitId, out Vector3 at)

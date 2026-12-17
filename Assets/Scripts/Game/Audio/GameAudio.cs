@@ -45,6 +45,14 @@ namespace Wasteland
             }
         }
 
+        /// <summary>A player was knocked out of the match (all their buildings gone): a soft, low two-note horn.</summary>
+        public static void PlayEliminated()
+        {
+            var a = Instance;
+            if (a == null || !a.ready) return;
+            a.Play(a.eliminated, Vector3.zero);
+        }
+
         // ---------- Sound table ----------
 
         sealed class Sfx
@@ -61,7 +69,7 @@ namespace Wasteland
         Sfx gatling, heavyMg, heliGun, towerGun, cannon, flame, impact, shellLand;
         Sfx explodeUnit, explodeBuilding, debrisThud;
         Sfx unitReady, gather, dropOff, buildPlace, buildHammer, buildComplete;
-        Sfx alertAttack, victory, defeat, geiger, uiClick, uiError, uiAck;
+        Sfx alertAttack, victory, defeat, geiger, uiClick, uiError, uiAck, eliminated;
         AudioClip windClip, rotorClip;
         bool ready;
 
@@ -106,6 +114,7 @@ namespace Wasteland
             alertAttack = Flat(Make(0.4f, 1, 1f, "alert_attack"));
             victory = Flat(Make(0.6f, 1, 2f, "victory"));
             defeat = Flat(Make(0.6f, 1, 2f, "defeat"));
+            eliminated = Flat(Make(0.45f, 1, 1.5f, "player_eliminated"));
             geiger = Flat(Make(0.1f, 1, 2f, "geiger")); geiger.Priority = 250; geiger.Ambient = true;
             uiClick = Flat(Make(0.3f, 2, 0.03f, "ui_click"));
             uiError = Flat(Make(0.35f, 1, 0.2f, "error"));
@@ -562,7 +571,7 @@ namespace Wasteland
         {
             if (endPlayed || world.Winner < 0) return;
             endPlayed = true;
-            Play(world.Winner == me ? victory : defeat, Vector3.zero);
+            Play(world.HasWon(me) ? victory : defeat, Vector3.zero);
         }
 
         // ---------- Ambience ----------

@@ -18,6 +18,17 @@ namespace Wasteland.Sim
         public int MapHeight;      // tiles
         public Scenario Scenario;
         public MapType MapType;    // which generator builds the map (0 = Ruins, so older setups and replays read the same)
+        public int Players;        // how many players (2-24); 0 = 2, so older setups and replays read the same
+        public int[] Teams;        // team of each player (null = everyone on their own: a free-for-all)
+        public bool SharedVision;  // teammates see what each other's units and buildings see
+        public bool[] Computer;    // which players the computer plays (bots run identically on every machine);
+                                   // null = player 1 in a two-player match (the old sandbox opponent)
+
+        /// <summary>Players in the match (at least 2).</summary>
+        public int PlayerCount => Players < 2 ? 2 : Players;
+
+        /// <summary>A player's team (its own index when no teams are set).</summary>
+        public int TeamOf(int player) => Teams != null && player >= 0 && player < Teams.Length ? Teams[player] : player;
 
         /// <summary>A sandbox match; size is the map's tiles per side (GameData [map] sandbox_size).</summary>
         public static MatchSetup Sandbox(int seed, int size, MapType mapType = MapType.Ruins) =>
@@ -48,15 +59,24 @@ namespace Wasteland.Sim
         /// <summary>A state hash is stored every this many ticks so a replay can tell where two runs split apart.</summary>
         public const int CheckpointInterval = TicksPerSecond;
 
-        public const int PlayerCount = 2;
+        /// <summary>Most players the simulation supports (bases round the edge of a big enough map).</summary>
+        public const int MaxPlayers = MapGrid.MaxPlayers;
         public const int CrossingUnitCount = 200;
+
+        /// <summary>Players in this match.</summary>
+        public readonly int PlayerCount;
+
+        /// <summary>A player's team. Players on the same team are allies: they don't fight, and may share vision,
+        /// upgrades and resources (see the Allies section in Economy).</summary>
+        public int TeamOf(int player) => Setup.TeamOf(player);
+        public bool AreAllies(int a, int b) => a == b || TeamOf(a) == TeamOf(b);
 
         public readonly MatchSetup Setup;
         public readonly GameData Data;
         public readonly MapGrid Map;
         public readonly Pathfinder Pathfinder;
         public readonly DeterministicRandom Random;
-        public readonly PlayerState[] Players = new PlayerState[PlayerCount];
+        public readonly PlayerState[] Players;
         public WorldStats Stats;
 
         /// <summary>Number of ticks that have run. Tick N's commands run during the (N+1)th Step().</summary>
@@ -79,16 +99,24 @@ namespace Wasteland.Sim
         {
             Setup = setup;
             Data = data;
+            PlayerCount = setup.PlayerCount > MaxPlayers ? MaxPlayers : setup.PlayerCount;
+            Players = new PlayerState[PlayerCount];
+            Defeated = new bool[PlayerCount];
+            Resigned = new bool[PlayerCount];
             bool bases = setup.Scenario == Scenario.Sandbox;
             var deposit = data.Source("gas_deposit");
-            var iron = data.Sources.Find(x => x.Key == "iron_site");
+            var sulfur = data.Sources.Find(x => x.Key == "sulfur_site");
             var rad = data.Sources.Find(x => x.Key == "radioactive_site");
-            Map = MapGrid.Generate(setup.Seed, setup.MapWidth, setup.MapHeight,
+            // More players need a bigger map to fit every base round the edge.
+            int minSide = PlayerCount > 2 ? MapGrid.MinSizeFor(PlayerCount, setup.MapType) : 0;
+            int mapW = setup.MapWidth < minSide ? minSide : setup.MapWidth;
+            int mapH = setup.MapHeight < minSide ? minSide : setup.MapHeight;
+            Map = MapGrid.Generate(setup.Seed, mapW, mapH,
                 bases ? data.Start.FieldWrecks : 0, bases ? data.Start.ExpansionDeposits : 0, deposit.Width,
-                bases && iron != null ? data.Start.BaseIronSites : 0, bases && iron != null ? data.Start.ExpansionIronSites : 0,
-                iron != null ? iron.Width : 3, bases ? setup.MapType : MapType.Ruins,
+                bases && sulfur != null ? data.Start.BaseSulfurSites : 0, bases && sulfur != null ? data.Start.ExpansionSulfurSites : 0,
+                sulfur != null ? sulfur.Width : 3, bases ? setup.MapType : MapType.Ruins,
                 bases && rad != null ? data.Start.BaseRadioactiveSites : 0, bases && rad != null ? data.Start.ExpansionRadioactiveSites : 0,
-                rad != null ? rad.Width : 3);
+                rad != null ? rad.Width : 3, PlayerCount, setup.Teams);
             Pathfinder = new Pathfinder(Map);
             Random = new DeterministicRandom(setup.Seed ^ 0x5EED);
             grid = new SpatialGrid(Map.WorldWidth, Map.WorldHeight);
@@ -99,7 +127,7 @@ namespace Wasteland.Sim
             for (int p = 0; p < PlayerCount; p++) tileNetwork[p] = new int[Map.Width * Map.Height];
             InitLines();
             for (int i = 0; i < pipeOwner.Length; i++) pipeOwner[i] = -1;
-            for (int p = 0; p < PlayerCount; p++) Players[p] = new PlayerState(p, data.Resources.Count);
+            for (int p = 0; p < PlayerCount; p++) Players[p] = new PlayerState(p, data.Resources.Count) { Researched = new bool[data.Research.Count] };
 
             CreateResourceNodes();
             if (bases) SetUpBases();
@@ -171,6 +199,7 @@ namespace Wasteland.Sim
             list.Sort(CompareCommands);
             foreach (var command in list)
             {
+                if (command.Player >= 0 && command.Player < PlayerCount && Resigned[command.Player]) continue; // out of the match
                 Execute(command);
                 executed.Add(command);
             }
@@ -196,6 +225,15 @@ namespace Wasteland.Sim
                 case CommandType.Attack: OrderAttack(command); break;
                 case CommandType.Repair: OrderRepair(command); break;
                 case CommandType.CancelBuild: CancelBuild(command); break;
+                case CommandType.SendResources:
+                    SendResources(command);
+                    break;
+                case CommandType.Research:
+                    Research(command);
+                    break;
+                case CommandType.Resign:
+                    Resign(command.Player);
+                    break;
                 case CommandType.Cheat:
                     Players[command.Player].CheatInstantBuild = (command.Param & 1) != 0;
                     Players[command.Player].CheatFree = (command.Param & 2) != 0;
@@ -311,8 +349,10 @@ namespace Wasteland.Sim
             Mix(ref h, Map.Version);
             Mix(ref h, Stats.OrdersCompleted);
             Mix(ref h, Stats.OrdersAbandoned);
+            for (int p = 0; p < PlayerCount; p++) foreach (bool done in Players[p].Researched) Mix(ref h, done ? 1 : 0);
             Mix(ref h, Winner);
             foreach (bool d in Defeated) Mix(ref h, d ? 1 : 0);
+            foreach (bool r in Resigned) Mix(ref h, r ? 1 : 0);
 
             foreach (var p in Players)
             {
@@ -336,6 +376,7 @@ namespace Wasteland.Sim
                 Mix(ref h, u.HealTargetId);
                 if (u.UpgradeLevels != null) foreach (int lv in u.UpgradeLevels) Mix(ref h, lv);
                 Mix(ref h, u.Engaged ? 1 : 0);
+                Mix(ref h, u.AimTime.Raw);
                 Mix(ref h, u.Working ? 1 : 0);
                 Mix(ref h, u.Cargo);
                 Mix(ref h, u.CargoType != null ? u.CargoType.Index + 1 : 0);
@@ -375,6 +416,8 @@ namespace Wasteland.Sim
                 Mix(ref h, b.Type.TypeId);
                 Mix(ref h, b.X);
                 Mix(ref h, b.Y);
+                Mix(ref h, b.Researching != null ? b.Researching.Index + 1 : 0);
+                Mix(ref h, b.ResearchProgress.Raw);
                 Mix(ref h, b.BuildProgress.Raw);
                 Mix(ref h, b.IsComplete ? 1 : 0);
                 Mix(ref h, b.TrainProgress.Raw);
@@ -404,6 +447,14 @@ namespace Wasteland.Sim
                 Mix(ref h, n.Amount);
                 Mix(ref h, n.Max);
                 Mix(ref h, n.OccupiedBy);
+            }
+
+            for (int i = 0; i < pipeDiag.Length; i++)
+            {
+                int links = pipeDiag[i] | (roadDiag[i] << 4) | (wallDiag[i] << 8);
+                if (links == 0) continue;
+                Mix(ref h, i);
+                Mix(ref h, links);
             }
 
             for (int i = 0; i < pipeOwner.Length; i++)

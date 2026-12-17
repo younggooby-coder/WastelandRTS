@@ -10,6 +10,7 @@ namespace Wasteland.Sim
         public int UnitType;   // the shooter's type id, so the view can draw its kind of shot (0 for a building)
         public bool FromBuilding;
         public int ShooterId;  // the unit or building that fired (looks only: lets the view start the shot at its gun)
+        public int TargetOwner; // whose unit or building was shot at (-1: a pipe, wall or the ground) - for "you're under attack"
         public FixVec2 From, To;
     }
 
@@ -37,7 +38,7 @@ namespace Wasteland.Sim
     ///    it; a unit next to a ruin or wreck is in cover and takes cover_reduction less.
     ///  - Destroyed units and buildings leave a salvage pile: salvage_fraction of their scrap cost.
     ///  - A player whose last depository is destroyed loses (sandbox only).
-    ///  - Upgrade buildings (on iron sites) add to every one of their owner's units: weapon damage (a fraction)
+    ///  - Upgrade buildings (on sulfur sites) add to every one of their owner's units: weapon damage (a fraction)
     ///    or weapon range, scaled by the building's power and stacking across buildings - but only while piped
     ///    into a network with a Command HQ, which is what passes the upgrades on to the units.
     ///  - Flying units see and shoot over ruins, and are never in cover.
@@ -50,8 +51,49 @@ namespace Wasteland.Sim
         const int EventHistoryTicks = TicksPerSecond * 3;
 
         /// <summary>-1 while the match is on; otherwise the winning player.</summary>
+        /// <summary>The winning team once the match is over, else -1.</summary>
         public int Winner { get; private set; } = -1;
-        public readonly bool[] Defeated = new bool[PlayerCount];
+
+        /// <summary>Whether this player's team won.</summary>
+        public bool HasWon(int player) => Winner >= 0 && TeamOf(player) == Winner;
+        public readonly bool[] Defeated;
+
+        /// <summary>Players who resigned (or dropped out of an online match): out for good, commands ignored.</summary>
+        public readonly bool[] Resigned;
+
+        /// <summary>
+        /// A player gives up: every unit of theirs dies (each leaves its wreck, as in battle), their buildings stay
+        /// standing but stop working for them - training and research are dropped - and they're out of the match.
+        /// If that leaves one team, it has won.
+        /// </summary>
+        void Resign(int player)
+        {
+            if (player < 0 || player >= PlayerCount || Resigned[player]) return;
+            Resigned[player] = true;
+            Defeated[player] = true;
+            foreach (var u in units)
+                if (u.Owner == player && u.IsAlive)
+                {
+                    u.Hp = Fix.Zero;
+                    if (!pendingDeadUnits.Contains(u)) pendingDeadUnits.Add(u);
+                }
+            foreach (var b in buildings)
+            {
+                if (b.Owner != player) continue;
+                b.Queue.Clear();
+                b.TrainProgress = Fix.Zero;
+                b.HeadPaid = false;
+                b.Researching = null;
+                b.ResearchProgress = Fix.Zero;
+            }
+            RecentResignations.Add(new ResignEvent { Tick = Tick, Player = player });
+            CheckDefeat();
+        }
+
+        public struct ResignEvent { public int Tick, Player; }
+
+        /// <summary>Players who resigned lately (for the HUD's note).</summary>
+        public readonly List<ResignEvent> RecentResignations = new List<ResignEvent>();
 
         public readonly List<ShotEvent> RecentShots = new List<ShotEvent>();
         public readonly List<DeathEvent> RecentDeaths = new List<DeathEvent>();
@@ -80,8 +122,11 @@ namespace Wasteland.Sim
             RefreshVision();
         }
 
+        /// <summary>Whose eyes a player sees through: their team's shared vision, or just their own.</summary>
+        int Eye(int player) => Setup.SharedVision ? TeamOf(player) % PlayerCount : player;
+
         public bool IsVisible(int player, int tx, int ty) =>
-            Map.InBounds(tx, ty) && seen[player][ty * Map.Width + tx] == visionStamp;
+            Map.InBounds(tx, ty) && seen[Eye(player)][ty * Map.Width + tx] == visionStamp;
 
         public bool IsVisible(int player, FixVec2 p)
         {
@@ -89,7 +134,7 @@ namespace Wasteland.Sim
             return IsVisible(player, tx, ty);
         }
 
-        public bool IsExplored(int player, int tx, int ty) => Map.InBounds(tx, ty) && explored[player][ty * Map.Width + tx];
+        public bool IsExplored(int player, int tx, int ty) => Map.InBounds(tx, ty) && explored[Eye(player)][ty * Map.Width + tx];
 
         /// <summary>Goes up each time vision is recalculated (views redraw the fog when it changes).</summary>
         public int VisionStamp => visionStamp;
@@ -98,9 +143,9 @@ namespace Wasteland.Sim
         {
             visionStamp++;
             foreach (var u in units)
-                if (u.IsAlive) Reveal(u.Owner, u.Position, u.Type.Vision, u.Type.Flying);
+                if (u.IsAlive) Reveal(Eye(u.Owner), u.Position, u.Type.Vision, u.Type.Flying);
             foreach (var b in buildings)
-                if (b.IsAlive) Reveal(b.Owner, b.Center, b.IsComplete ? b.Type.Vision : b.Type.Vision / 2, false);
+                if (b.IsAlive) Reveal(Eye(b.Owner), b.Center, b.IsComplete ? b.Type.Vision : b.Type.Vision / 2, false);
         }
 
         void Reveal(int player, FixVec2 center, Fix radius, bool overRuins)
@@ -221,7 +266,7 @@ namespace Wasteland.Sim
                     for (int j = grid.First(gx, gy); j >= 0; j = grid.Next(j))
                     {
                         var other = units[j];
-                        if (other.Owner == owner || !other.IsAlive) continue;
+                        if (AreAllies(other.Owner, owner) || !other.IsAlive) continue;
                         Fix d2 = FixVec2.SqrDistance(other.Position, position);
                         if (d2 > range2 || !IsVisible(owner, other.Position)) continue;
                         int priority = other.Type.HasWeapon ? 0 : 1;
@@ -236,7 +281,7 @@ namespace Wasteland.Sim
 
             foreach (var b in buildings)
             {
-                if (b.Owner == owner || !b.IsAlive) continue;
+                if (AreAllies(b.Owner, owner) || !b.IsAlive) continue;
                 FixVec2 c = ClosestPointOnArea(position, b.X, b.Y, b.Width, b.Height);
                 Fix d2 = FixVec2.SqrDistance(c, position);
                 if (d2 > range2 || !IsVisible(owner, c)) continue;
@@ -260,7 +305,7 @@ namespace Wasteland.Sim
 
         // ---------- Upgrades ----------
 
-        // Upgrades are per unit now (Ballistics, Concussive, Resistances, Nitrous...): see SimWorld.Economy's
+        // Upgrades are per unit now (Ballistics, Incendiary, Resistances, Nitrous...): see SimWorld.Economy's
         // Upgrades section. Defensive buildings don't get any.
 
         Fix WeaponRange(SimUnit unit) => unit.Type.WeaponRange + RangeBonusOf(unit);
@@ -285,6 +330,9 @@ namespace Wasteland.Sim
                 unit.Engaged = false;
                 if (!unit.IsAlive) continue;
                 if (unit.Cooldown > Fix.Zero) unit.Cooldown -= TickDuration;
+                // Aiming: standing still counts up; any movement starts it over.
+                if (FixVec2.SqrDistance(unit.Position, unit.AimFrom) > Fix.Ratio(1, 400)) { unit.AimFrom = unit.Position; unit.AimTime = Fix.Zero; }
+                else if (unit.AimTime < Data.Combat.AimTime) unit.AimTime += TickDuration;
                 if (!unit.Type.HasWeapon) { unit.TargetId = 0; unit.AimId = 0; continue; }
 
                 var order = unit.CurrentOrder;
@@ -303,7 +351,7 @@ namespace Wasteland.Sim
                     for (int attempt = 0; attempt < 2 && !ok; attempt++)
                     {
                         if (shoot != 0 && TryGetTarget(shoot, out int sowner, out int sx, out int sy, out int sw, out int sh, out FixVec2 sc) &&
-                            sowner != unit.Owner && IsVisible(unit.Owner, sc) &&
+                            !AreAllies(sowner, unit.Owner) && IsVisible(unit.Owner, sc) &&
                             DistanceToTarget(unit, shoot, sx, sy, sw, sh, sc, out shotAim) <= reach && ShotClear(unit, shoot, shotAim))
                             ok = true;
                         else shoot = attempt == 0 ? BestTarget(unit, reach) : 0;
@@ -343,7 +391,7 @@ namespace Wasteland.Sim
                 if (explicitAttack)
                 {
                     targetId = order.TargetId;
-                    if (!TryGetTarget(targetId, out int towner, out _, out _, out _, out _, out _) || (towner == unit.Owner && !order.Force) || targetId == unit.Id)
+                    if (!TryGetTarget(targetId, out int towner, out _, out _, out _, out _, out _) || (AreAllies(towner, unit.Owner) && !order.Force) || targetId == unit.Id)
                     {
                         CompleteOrder(unit, false);
                         unit.TargetId = 0;
@@ -354,7 +402,7 @@ namespace Wasteland.Sim
                 {
                     targetId = unit.TargetId;
                     bool keep = targetId != 0 && TryGetTarget(targetId, out int kowner, out int kx, out int ky, out int kw, out int kh, out FixVec2 kc) &&
-                                kowner != unit.Owner && IsVisible(unit.Owner, kc) &&
+                                !AreAllies(kowner, unit.Owner) && IsVisible(unit.Owner, kc) &&
                                 DistanceToTarget(unit, targetId, kx, ky, kw, kh, kc, out _) <= unit.Type.AcquireRange + Fix.FromInt(4);
                     if (keep && holding)
                     {
@@ -363,6 +411,9 @@ namespace Wasteland.Sim
                     }
                     Fix range = WeaponRange(unit);
                     if (!keep) targetId = BestTarget(unit, holding || unit.Type.AcquireRange < range ? range : unit.Type.AcquireRange);
+                    // Nothing in reach, but friends right beside it are fighting: join in on their target (StarCraft-
+                    // style), so the back rows of a blob close in and work round the front line instead of standing idle.
+                    if (targetId == 0 && !holding && (attackMove || idle)) targetId = AssistTarget(unit);
                 }
                 unit.TargetId = targetId;
                 unit.AimId = targetId;
@@ -382,10 +433,18 @@ namespace Wasteland.Sim
                 if (distance <= WeaponRange(unit) && ShotClear(unit, targetId, aim))
                 {
                     if (!unit.Type.Turret) FaceToward(unit, aim); // turreted units just swing the turret (the view does that)
-                    if (unit.Cooldown <= Fix.Zero)
+                    bool runAndGun = FiresWhileMoving(unit);
+                    // Without Run and gun a unit has to stop and aim first (aim_time), so a same-speed target can get away.
+                    if (unit.Cooldown <= Fix.Zero && (runAndGun || unit.AimTime >= Data.Combat.AimTime))
                     {
                         Fire(unit, targetId, aim);
                         unit.Cooldown = unit.Type.WeaponCooldown;
+                    }
+                    // Run and gun: keep driving at a target that's pulling away while shooting, instead of stopping.
+                    if (runAndGun && !holding && distance > WeaponRange(unit) * Fix.Ratio(3, 4) && unitsById.TryGetValue(targetId, out var fleeing) && fleeing.IsMoving)
+                    {
+                        unit.Chasing = true;
+                        StepToward(unit, x, y, w, h);
                     }
                     continue;
                 }
@@ -410,7 +469,7 @@ namespace Wasteland.Sim
 
             foreach (var b in buildings)
             {
-                if (!b.IsComplete || !b.IsAlive) { b.TargetId = 0; continue; }
+                if (!b.IsComplete || !b.IsAlive || Resigned[b.Owner]) { b.TargetId = 0; continue; } // a resigned player's towers stand idle
                 if (b.Type.HasWeapon) UpdateTower(b);
                 else if (b.Type.HealRate > Fix.Zero) UpdateRepair(b);
             }
@@ -466,7 +525,7 @@ namespace Wasteland.Sim
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 if (target != 0 && TryGetTarget(target, out int owner, out int x, out int y, out int w, out int h, out FixVec2 c) &&
-                    owner != b.Owner && IsVisible(b.Owner, c) && DistanceFrom(from, target, x, y, w, h, out FixVec2 aim) <= range &&
+                    !AreAllies(owner, b.Owner) && IsVisible(b.Owner, c) && DistanceFrom(from, target, x, y, w, h, out FixVec2 aim) <= range &&
                     (TargetFlying(target) || Map.SightClear(from, aim)))
                 {
                     b.TargetId = target;
@@ -484,31 +543,68 @@ namespace Wasteland.Sim
             b.TargetId = 0;
         }
 
+        static readonly Fix AssistRadius = Fix.FromInt(8);   // friends this close who are fighting pull a unit in
+        static readonly Fix AssistReach = Fix.FromInt(10);   // ...onto targets no further than this past its own acquire range
+
+        /// <summary>
+        /// The target of a nearby friendly unit that's fighting, if it's one this unit could reasonably go after (an
+        /// enemy it can see, not far beyond its own acquire range). 0 if none. Deterministic: grid order.
+        /// </summary>
+        int AssistTarget(SimUnit unit)
+        {
+            Fix r2 = AssistRadius * AssistRadius;
+            Fix reach = unit.Type.AcquireRange + AssistReach;
+            grid.CellOf(unit.Position, out int cx, out int cy);
+            for (int y = cy - 2; y <= cy + 2; y++)
+                for (int x = cx - 2; x <= cx + 2; x++)
+                    for (int j = grid.First(x, y); j >= 0; j = grid.Next(j))
+                    {
+                        var other = units[j];
+                        if (other == unit || !other.IsAlive || other.TargetId == 0 || !other.Engaged || !AreAllies(other.Owner, unit.Owner)) continue;
+                        if (FixVec2.SqrDistance(other.Position, unit.Position) > r2) continue;
+                        int t = other.TargetId;
+                        if (!TryGetTarget(t, out int towner, out int tx, out int ty, out int tw, out int th, out FixVec2 tc)) continue;
+                        if (AreAllies(towner, unit.Owner) || !IsVisible(unit.Owner, tc)) continue;
+                        if (DistanceToTarget(unit, t, tx, ty, tw, th, tc, out _) > reach) continue;
+                        return t;
+                    }
+            return 0;
+        }
+
         bool TargetFlying(int id) => id > 0 && unitsById.TryGetValue(id, out var u) && u.Type.Flying;
 
         /// <summary>
-        /// A repair building: heals the most damaged (lowest share of health) of its owner's units that is standing
-        /// still within heal_range of it, at heal_rate per second (less when short of power). Ties go to the lower id.
+        /// A repair building: picks the most damaged (lowest share of health) of its owner's units standing still within
+        /// heal_range (ties go to the lower id) and heals it at heal_rate per second (less when short of power) until
+        /// it's at full health, before choosing the next one. It only picks again early if that unit moves, leaves
+        /// range or dies. Without power it pauses, but keeps its patient.
         /// </summary>
         void UpdateRepair(SimBuilding b)
         {
-            b.TargetId = 0;
-            Fix power = PowerFraction(b);
-            if (power == Fix.Zero) return;
             FixVec2 c = b.Center;
             Fix range2 = b.Type.HealRange * b.Type.HealRange;
             SimUnit best = null;
-            foreach (var u in units)
+            // Stay with the current patient until it's fully repaired.
+            if (b.TargetId != 0 && unitsById.TryGetValue(b.TargetId, out var current) && CanRepair(b, current, c, range2)) best = current;
+            if (best == null)
             {
-                if (u.Owner != b.Owner || !u.IsAlive || u.Hp >= u.Type.Hp || u.IsMoving) continue;
-                if (FixVec2.SqrDistance(u.Position, c) > range2) continue;
-                // Lower share of health first: u.Hp / u.max < best.Hp / best.max, cross-multiplied to stay exact.
-                if (best == null || u.Hp * best.Type.Hp < best.Hp * u.Type.Hp) best = u;
+                foreach (var u in units)
+                {
+                    if (!CanRepair(b, u, c, range2)) continue;
+                    // Lower share of health first: u.Hp / u.max < best.Hp / best.max, cross-multiplied to stay exact.
+                    if (best == null || u.Hp * best.Type.Hp < best.Hp * u.Type.Hp) best = u;
+                }
             }
+            b.TargetId = best != null ? best.Id : 0;
             if (best == null) return;
+            Fix power = PowerFraction(b);
+            if (power == Fix.Zero) return;
             best.Hp = Fix.Min(best.Type.Hp, best.Hp + b.Type.HealRate * TickDuration * power);
-            b.TargetId = best.Id;
         }
+
+        /// <summary>A unit this repair building can work on: its owner's, alive, damaged, standing still and in range.</summary>
+        bool CanRepair(SimBuilding b, SimUnit u, FixVec2 c, Fix range2) =>
+            u.Owner == b.Owner && u.IsAlive && u.Hp < u.Type.Hp && !u.IsMoving && FixVec2.SqrDistance(u.Position, c) <= range2;
 
         void ReturnToGuard(SimUnit unit)
         {
@@ -520,6 +616,17 @@ namespace Wasteland.Sim
         void Fire(SimUnit shooter, int targetId, FixVec2 aim)
         {
             var t = shooter.Type;
+            // On the move (Run and gun: it hasn't stood still for the aim time) shots are less accurate: a miss still
+            // flies - the view draws it landing beside the target - but does no damage.
+            if (shooter.AimTime < Data.Combat.AimTime && Random.Range(0, 1000) >= (Data.Combat.MovingAccuracy * 1000).FloorToInt())
+            {
+                var off = new FixVec2(Fix.FromInt(Random.Range(-100, 101)), Fix.FromInt(Random.Range(-100, 101))) * Fix.Ratio(3, 200);
+                if (off.X == Fix.Zero && off.Y == Fix.Zero) off = new FixVec2(Fix.One, Fix.Zero);
+                int targetOwner = unitsById.TryGetValue(targetId, out var tu) ? tu.Owner : buildingsById.TryGetValue(targetId, out var tb) ? tb.Owner : -1;
+                RecentShots.Add(new ShotEvent { Tick = Tick, Owner = shooter.Owner, UnitType = t.TypeId, FromBuilding = false, From = shooter.Position,
+                                                To = aim + off, ShooterId = shooter.Id, TargetOwner = targetOwner });
+                return;
+            }
             Shoot(shooter.Owner, t.TypeId, false, shooter.Position, t.WeaponDamage * (Fix.One + DamageBonusOf(shooter)), t.WeaponType, t.BonusVs, targetId, aim, shooter.Id);
         }
 
@@ -527,7 +634,10 @@ namespace Wasteland.Sim
         void Shoot(int owner, int unitType, bool fromBuilding, FixVec2 from, Fix weaponDamage, string weaponType,
                    Dictionary<string, Fix> bonusVs, int targetId, FixVec2 aim, int shooterId)
         {
-            RecentShots.Add(new ShotEvent { Tick = Tick, Owner = owner, UnitType = unitType, FromBuilding = fromBuilding, From = from, To = aim, ShooterId = shooterId });
+            int targetOwner = unitsById.TryGetValue(targetId, out var hitUnit) ? hitUnit.Owner
+                            : buildingsById.TryGetValue(targetId, out var hitBuilding) ? hitBuilding.Owner : -1;
+            RecentShots.Add(new ShotEvent { Tick = Tick, Owner = owner, UnitType = unitType, FromBuilding = fromBuilding, From = from, To = aim,
+                                            ShooterId = shooterId, TargetOwner = targetOwner });
             var w = new Weapon { Owner = owner, Damage = weaponDamage, Type = weaponType, BonusVs = bonusVs };
 
             if (targetId < 0)
@@ -647,6 +757,7 @@ namespace Wasteland.Sim
 
         void DestroyPipe(int t)
         {
+            UnlinkDiagonals(LineKind.Pipe, t);
             pipeOwner[t] = -1;
             pipeProgress[t] = Fix.Zero;
             pipeHp[t] = Fix.Zero;
@@ -704,9 +815,15 @@ namespace Wasteland.Sim
                 foreach (var b in buildings) if (b.Owner == p) { hasBuilding = true; break; }
                 if (!hasBuilding) Defeated[p] = true;
             }
-            int alive = 0, last = -1;
-            for (int p = 0; p < PlayerCount; p++) if (!Defeated[p]) { alive++; last = p; }
-            if (alive <= 1) Winner = last >= 0 ? last : 0;
+            // The match ends when every player still in it is on one team; Winner is that team.
+            int team = -1;
+            for (int p = 0; p < PlayerCount; p++)
+            {
+                if (Defeated[p]) continue;
+                if (team < 0) team = TeamOf(p);
+                else if (TeamOf(p) != team) return;
+            }
+            Winner = team >= 0 ? team : TeamOf(0);
         }
 
         void TrimEvents()
@@ -714,6 +831,8 @@ namespace Wasteland.Sim
             RecentShots.RemoveAll(e => e.Tick < Tick - EventHistoryTicks);
             RecentDeaths.RemoveAll(e => e.Tick < Tick - EventHistoryTicks);
             RecentUpgrades.RemoveAll(e => e.Tick < Tick - EventHistoryTicks);
+            RecentTransfers.RemoveAll(e => e.Tick < Tick - EventHistoryTicks * 4);
+            RecentResearch.RemoveAll(e => e.Tick < Tick - EventHistoryTicks * 4);
         }
 
         // ---------- Orders ----------
@@ -721,7 +840,7 @@ namespace Wasteland.Sim
         void OrderAttack(SimCommand c)
         {
             bool force = c.Param == 1;
-            if (!TryGetTarget(c.TargetId, out int owner, out _, out _, out _, out _, out _) || (owner == c.Player && !force)) return;
+            if (!TryGetTarget(c.TargetId, out int owner, out _, out _, out _, out _, out _) || (AreAllies(owner, c.Player) && !force)) return;
             foreach (var u in OwnedUnits(c))
                 if (u.Type.HasWeapon && u.Id != c.TargetId)
                     GiveOrder(u, new UnitOrder { Type = OrderType.Attack, TargetId = c.TargetId, Force = force }, c.Queued);

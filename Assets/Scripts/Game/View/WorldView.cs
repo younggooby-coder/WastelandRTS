@@ -72,14 +72,25 @@ namespace Wasteland
             buildingRoot = new GameObject("Buildings").transform;
             pipes = new PipeView();
             BuildMap(world.Map);
+            ClutterView.Create(world, mapRoot, () => driver.LocalPlayer); // dead trees, rocks...: looks only, hidden under fog till explored
             SyncUnits();
             SyncNodes();
             SyncBuildings();
         }
 
+        GameObject terrainObject;
+        int terrainShape = -1;
+
         void LateUpdate()
         {
             if (driver.World == null) return;
+            // A steep road cut through a hill: rebuild the terrain mesh to the new shape.
+            TerrainShape.Ensure(driver.World.Map);
+            if (terrainObject != null && TerrainShape.Version != terrainShape)
+            {
+                Destroy(terrainObject);
+                BuildTerrain(driver.World.Map, new System.Random(driver.World.Map.Seed));
+            }
             SyncUnits();
             SyncNodes();
             SyncBuildings();
@@ -141,10 +152,10 @@ namespace Wasteland
                 {
                     view = NodeView.Create(node, world.Map, nodeRoot);
                     if (node.Type.Key == "ruin") view.gameObject.AddComponent<XRayOccluderMark>(); // units behind ruins show through
-                    // Strategic sites have low ground pieces (stains, the oil pool): lift them just above the map's
+                    // Strategic sites have low ground pieces (stains, the oil pool, the sludge): lift them just above the map's
                     // ash patches and old streets (which reach ~2 cm) so those can never cover part of a site.
-                    if (node.Type.Key == "gas_deposit" || node.Type.Key == "iron_site")
-                        view.transform.position += Vector3.up * 0.035f;
+                    if (node.Type.Key == "gas_deposit" || node.Type.Key == "sulfur_site" || node.Type.Key == "radioactive_site")
+                        view.transform.position += Vector3.up * 0.07f;   // (above ground clutter too, which sits 5 cm up)
                     nodeViews.Add(node.Id, view);
                 }
                 view.Refresh();
@@ -233,6 +244,7 @@ namespace Wasteland
                 float size = 6f + (float)rng.NextDouble() * 22f;
                 var p = new Vector3((float)rng.NextDouble() * w, 0.005f + i * 0.0004f, (float)rng.NextDouble() * h);
                 if (hills && NearHill(map, p, size * 0.6f + tile)) continue; // only on the valley floor
+                if (hills && TerrainShape.HeightAt(p.x, p.z) > 0.01f) continue;  // and not on mesas or ramps
                 var patch = Visuals.Shape(PrimitiveType.Cylinder, mapRoot, "Ash", p, new Vector3(size, 0.005f, size * (0.6f + (float)rng.NextDouble() * 0.8f)), Ash);
                 patch.transform.rotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 180f, 0f);
             }
@@ -336,6 +348,8 @@ namespace Wasteland
             go.AddComponent<MeshRenderer>().sharedMaterial = mat;
             TerrainCollider = go.AddComponent<MeshCollider>();
             TerrainCollider.sharedMesh = mesh;
+            terrainObject = go;
+            terrainShape = TerrainShape.Version;
         }
 
     }
