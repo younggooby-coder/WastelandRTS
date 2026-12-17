@@ -93,10 +93,12 @@ namespace Wasteland
         {
             if (linear) color = color.gamma;   // the FBX holds Blender's linear colours; Unity reads them as sRGB
             if (matName.StartsWith("TeamPaint")) return Visuals.MakeMaterial(team);
+            if (matName.StartsWith("TeamDark")) return Visuals.MakeMaterial(new Color(team.r * 0.62f, team.g * 0.62f, team.b * 0.62f));   // a shaded team colour (panel seams, lower body)
             string baseName = matName.Split(' ', '.')[0];
             Color gc;
             if (glowColors.TryGetValue(baseName, out gc)) return ModelKit.Glow(gc);
-            if (glowNames.Contains(baseName)) return ModelKit.Glow(new Color(color.r, color.g, color.b, 1f));
+            // Glow keeps a see-through glass's alpha (the Mech Depot's glass hall), but never fades out completely.
+            if (glowNames.Contains(baseName)) return ModelKit.Glow(new Color(color.r, color.g, color.b, color.a < 0.95f ? Mathf.Max(color.a, 0.45f) : 1f));
             return Visuals.MakeMaterial(new Color(color.r * Shade, color.g * Shade, color.b * Shade, 1f));
         }
 

@@ -517,6 +517,7 @@ namespace Wasteland
             bool any = selection.SelectedCount > 0 || selection.SelectedBuildingCount > 0 || selection.SelectedNode != 0 ||
                        selection.InspectedEnemy != 0 || selection.SelectedPipe >= 0;
             buildPanel = Rect.zero;   // only drawn for scavengers (see WorkerTray)
+            if (Event.current.type == EventType.Repaint && selection.Workers().Count == 0) lastWorkerSelection = 0;
             if (!any) { bottomPanel = Rect.zero; return; } // nothing selected: no panel at all
             if (selection.SelectedCount == 0 && selection.SelectedBuildingCount == 0 && selection.SelectedNode == 0 &&
                 selection.InspectedEnemy == 0) { PipePanel(world); return; }
@@ -943,6 +944,7 @@ namespace Wasteland
             new[] { "refinery", "mechanic_depot", "ballistics_lab", "napalm_works", "resistances_lab", "nitrous_plant", "runngun_lab" }
         };
         int buildTab;
+        int lastWorkerSelection;   // which scavengers the build menu was last shown for (a fresh selection opens on Basic)
         BuildingArchetype tabFollowedPlacing;
         LineKind? tabFollowedLine;
 
@@ -992,6 +994,11 @@ namespace Wasteland
         /// <summary>The scavengers' build menu: tabs and small build cards, in the bottom-left corner.</summary>
         void BuildMenu(SimWorld world)
         {
+            // A newly selected scavenger (or group) always opens on the Basic tab.
+            int sel = 17;
+            foreach (int id in selection.Workers()) sel = sel * 31 + id;
+            if (sel != lastWorkerSelection) { lastWorkerSelection = sel; buildTab = 0; }
+
             // A hotkey (or anything else) starting a placement or line flips to the tab that holds it.
             var mode = selection.CurrentMode;
             if (mode == SelectionController.Mode.PlaceBuilding && selection.Placing != null)

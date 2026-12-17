@@ -154,6 +154,8 @@ namespace Wasteland
             if (GUILayout.Button("Join online")) JoinOnline();
             GUILayout.EndHorizontal();
 
+#if !UNITY_WEBGL || UNITY_EDITOR
+            // Browsers can't open raw network sockets: the web build plays online only (through the relay).
             GUILayout.Label("LAN / direct IP:", small);
             GUILayout.BeginHorizontal();
             GUILayout.Label("Port", label, GUILayout.Width(36f));
@@ -165,6 +167,7 @@ namespace Wasteland
             joinAddress = GUILayout.TextField(joinAddress, 64, GUILayout.Width(140f));
             if (GUILayout.Button("Join")) JoinNetwork();
             GUILayout.EndHorizontal();
+#endif
             if (netNote.Length > 0) GUILayout.Label("<color=#ff9a7a>" + netNote + "</color>", small);
         }
 

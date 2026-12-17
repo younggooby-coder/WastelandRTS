@@ -66,6 +66,7 @@ namespace Wasteland
 
         public static ScavengerModel Build(Transform body, Color team, Color alt)
         {
+            if (ImportedModel.Available("Scavenger")) return BuildImported(body, team);
             var m = new ScavengerModel { body = body };
 
             // Chassis, six wheels, cab (as before; the exhaust stack moved to the left, clear of the crane).
@@ -172,10 +173,114 @@ namespace Wasteland
             return m;
         }
 
+        // ---------------- The Blender scavenger (Art/Scavenger.blend): a tracked salvage hauler ----------------
+        // Parts (origin = pivot): SV_Bin tips back on its rear hinge to dump; SV_Heap (in the bin) grows with the load;
+        // SV_Boom pitches the big front claw arm, SV_Claw is its head with three jaws (SV_Jaw1-3, hinged on their own X)
+        // and the torch flame (SV_Torch); SV_Arm2 is the small manipulator; SV_Beacon blinks while it works.
+        bool imported;
+        Transform iBin, iHeap, iBoom, iClaw, iArm2;
+        Transform[] iJaw;
+        Quaternion[] iJawRest;
+        Renderer iTorch, iBeacon;
+        float iBoomPitch, iBinPitch, iJawOpen, iHeapShown;
+
+        // Signs and sizes of the moves (degrees); tuned to the model.
+        const float BoomDown = 50f, BoomBuild = 18f, BinTip = 52f, JawSwing = 28f;
+
+        static ScavengerModel BuildImported(Transform body, Color team)
+        {
+            var m = new ScavengerModel { body = body, imported = true };
+            var root = ImportedModel.Spawn("Scavenger", body, 1f, 0f);
+            System.Func<string, Transform, string, Transform> grp = (n, parent, label) =>
+            {
+                var t = ImportedModel.FindDeep(body, n);   // (parts already regrouped have moved out of root)
+                return t != null ? ImportedModel.Regroup(t, parent, label) : null;
+            };
+            m.iBin = grp("SV_Bin", body, "Bin");
+            m.iHeap = m.iBin != null ? grp("SV_Heap", m.iBin, "Heap") : null;
+            m.iBoom = grp("SV_Boom", body, "Boom");
+            m.iClaw = m.iBoom != null ? grp("SV_Claw", m.iBoom, "Claw") : null;
+            m.iArm2 = grp("SV_Arm2", body, "Arm2");
+            var groups = new System.Collections.Generic.List<Transform> { root };
+            foreach (var g in new[] { m.iBin, m.iHeap, m.iBoom, m.iClaw, m.iArm2 }) if (g != null) groups.Add(g);
+            ImportedModel.Finish("Scavenger", team, groups.ToArray(), "SV_Jaw1", "SV_Jaw2", "SV_Jaw3", "SV_Torch", "SV_Beacon");
+            m.iJaw = new Transform[3];
+            m.iJawRest = new Quaternion[3];
+            for (int i = 0; i < 3; i++)
+            {
+                m.iJaw[i] = ImportedModel.FindDeep(body, "SV_Jaw" + (i + 1));
+                if (m.iJaw[i] != null) m.iJawRest[i] = m.iJaw[i].localRotation;
+            }
+            var torch = ImportedModel.FindDeep(body, "SV_Torch");
+            m.iTorch = torch != null ? torch.GetComponent<Renderer>() : null;
+            var beacon = ImportedModel.FindDeep(body, "SV_Beacon");
+            m.iBeacon = beacon != null ? beacon.GetComponent<Renderer>() : null;
+            m.TickImported(0f, ScavengerAction.Idle, 0f, 0f);
+            return m;
+        }
+
+        void TickImported(float dt, ScavengerAction action, float fill, float unload)
+        {
+            float k = 1f - Mathf.Exp(-dt * 8f);   // easing
+            float boom = 0f, bin = 0f, jaw = 0.35f;
+            bool torchOn = false;
+            switch (action)
+            {
+                case ScavengerAction.Harvesting:
+                {
+                    // Reach down, bite, lift: once every Period seconds.
+                    float c = (time / Period) % 1f;
+                    boom = BoomDown * Mathf.Sin(Mathf.Clamp01(c / 0.8f) * Mathf.PI);
+                    jaw = c < 0.35f ? 1f : c < 0.5f ? 1f - (c - 0.35f) / 0.15f : 0.05f;
+                    break;
+                }
+                case ScavengerAction.Unloading:
+                    // Tip the bin back, hold while it empties, then settle.
+                    bin = BinTip * Mathf.Clamp01(unload / 0.25f) * Mathf.Clamp01((1f - unload) / 0.2f);
+                    jaw = 0.2f;
+                    break;
+                case ScavengerAction.Building:
+                    boom = BoomBuild + 3f * Mathf.Sin(time * 9f);
+                    jaw = 0.6f;
+                    torchOn = Mathf.PerlinNoise(time * 14f, 0.3f) > 0.35f;
+                    break;
+            }
+            if (dt <= 0f) k = 1f;
+            iBoomPitch = Mathf.Lerp(iBoomPitch, boom, k);
+            iBinPitch = Mathf.Lerp(iBinPitch, bin, k * 0.6f);
+            iJawOpen = Mathf.Lerp(iJawOpen, jaw, k * 1.5f);
+            if (iBoom != null) iBoom.localRotation = Quaternion.Euler(iBoomPitch, 0f, 0f);
+            if (iBin != null) iBin.localRotation = Quaternion.Euler(-iBinPitch, 0f, 0f);
+            for (int i = 0; i < 3; i++)
+                if (iJaw[i] != null) iJaw[i].localRotation = iJawRest[i] * Quaternion.Euler(iJawOpen * JawSwing, 0f, 0f);
+            if (iArm2 != null) iArm2.localRotation = Quaternion.Euler(0f, Mathf.Sin(time * 0.7f) * (action == ScavengerAction.Idle ? 15f : 45f), 0f);
+
+            // The load: the heap grows with fill and drains while tipping.
+            float heap = action == ScavengerAction.Unloading ? fill * Mathf.Clamp01(1f - (unload - 0.2f) / 0.6f) : fill;
+            iHeapShown = Mathf.Lerp(iHeapShown, heap, dt <= 0f ? 1f : k * 0.5f);
+            if (iHeap != null)
+            {
+                bool show = iHeapShown > 0.03f;
+                if (iHeap.gameObject.activeSelf != show) iHeap.gameObject.SetActive(show);
+                iHeap.localScale = new Vector3(1f, Mathf.Max(0.05f, iHeapShown), 1f);
+            }
+            if (iTorch != null)
+            {
+                if (iTorch.enabled != torchOn) iTorch.enabled = torchOn;
+                if (torchOn) iTorch.transform.localScale = Vector3.one * (0.8f + 0.4f * Mathf.PerlinNoise(time * 20f, 1f));
+            }
+            if (iBeacon != null)
+            {
+                bool on = action != ScavengerAction.Idle ? (time % 0.8f) < 0.4f : (time % 2.4f) < 0.25f;
+                if (iBeacon.enabled != on) iBeacon.enabled = on;
+            }
+        }
+
         /// <summary>Per frame. fill: 0..1 of capacity; unloadFraction: 0..1 progress of the current unload.</summary>
         public void Tick(float dt, ScavengerAction action, float fill, Color cargoColor, float unloadFraction)
         {
             time += dt;
+            if (imported) { TickImported(dt, action, fill, Mathf.Clamp01(unloadFraction)); return; }
             if (action != last)
             {
                 if (action == ScavengerAction.Harvesting) cycle = 0.1f;   // start by swinging out

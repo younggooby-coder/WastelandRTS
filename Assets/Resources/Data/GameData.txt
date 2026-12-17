@@ -534,7 +534,7 @@ hotkey         = T
 [building ballistics_lab]
 name           = Gun Lab                 # on a sulfur site: bullet weapons (and tanks) +15% damage and +1 tile range per lab (stacks)
 category       = military
-size           = 3 x 3
+size           = 2 x 2
 cost           = 75 scrap
 build_time     = 30
 power_supply   = 0
@@ -549,7 +549,7 @@ hotkey         = I
 [building napalm_works]
 name           = Fire Lab                # on a sulfur site: flame weapons (and tanks) +15% damage and +1 tile range per works (stacks)
 category       = military
-size           = 3 x 3
+size           = 2 x 2
 cost           = 75 scrap
 build_time     = 30
 power_supply   = 0
@@ -564,7 +564,7 @@ hotkey         = K
 [building resistances_lab]
 name           = Defense Lab             # on a sulfur site: all units take 8% less damage per lab (stacks, up to 60%)
 category       = military
-size           = 3 x 3
+size           = 2 x 2
 cost           = 100 scrap
 build_time     = 30
 power_supply   = 0
@@ -579,7 +579,7 @@ hotkey         = V
 [building mechanic_depot]
 name           = Mech Depot              # on a sulfur site: lets the Car Factory build Mechanics
 category       = military
-size           = 3 x 3
+size           = 2 x 2
 cost           = 75 scrap
 build_time     = 25
 power_supply   = 0
@@ -593,7 +593,7 @@ hotkey         = M
 [building nitrous_plant]
 name           = Nitrous Lab             # on a radioactive site: its network's units get Nitrous (faster)
 category       = military
-size           = 3 x 3
+size           = 2 x 2
 cost           = 100 scrap
 build_time     = 30
 power_supply   = 0
@@ -608,7 +608,7 @@ hotkey         = N
 [building runngun_lab]
 name           = Run & Gun Lab           # on a radioactive site: its network's units can shoot while moving
 category       = military
-size           = 3 x 3
+size           = 2 x 2
 cost           = 125 scrap
 build_time     = 35
 power_supply   = 0

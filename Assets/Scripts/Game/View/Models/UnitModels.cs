@@ -126,6 +126,21 @@ namespace Wasteland
             muzzle.position = gatling.TransformPoint(new Vector3(0f, 0f, front + 0.05f));
         }
 
+        /// <summary>
+        /// The Blender tank (Art/Tank.blend): a scrap-armoured SUV on tracks with a spiked plough and a riveted roof
+        /// turret with a stubby cannon. "Turret" turns to the target (it clears everything on the hull all the way
+        /// round); "Muzzle" is at the muzzle brake.
+        /// </summary>
+        static void ImportedTank(Transform body, Color team)
+        {
+            var root = ImportedModel.Spawn("Tank", body, 1f, 0f);
+            var pivot = ImportedModel.FindDeep(root, "TK_TurretTmp") ?? ImportedModel.FindDeep(root, "Turret");
+            var muzzle = ImportedModel.FindDeep(root, "TK_MuzzleTmp") ?? ImportedModel.FindDeep(root, "Muzzle");
+            if (muzzle != null) muzzle.name = "Muzzle";
+            var turret = ImportedModel.Regroup(pivot, body, "Turret");
+            ImportedModel.Finish("Tank", team, new[] { root, turret });
+        }
+
         // ---------------- Bikes ----------------
 
         /// <summary>A rugged dirt bike: knobby tyres, long-travel forks, armoured tank and fairing, side bags.</summary>
@@ -265,6 +280,7 @@ namespace Wasteland
         /// </summary>
         public static void Tank(Transform body, Color team)
         {
+            if (ImportedModel.Available("Tank")) { ImportedTank(body, team); return; }
             const float S = 1.1f;   // the old model's scale
             TankHull(body, team, true);
             BuildCannonTurret(body, team, S);

@@ -164,7 +164,9 @@ namespace Wasteland
     /// </summary>
     public sealed class RelayLineTransport : ILockstepTransport
     {
-        const string ConnectionType = "dtls";   // encrypted UDP
+        // Secure WebSockets on every platform, so browser (WebGL) and desktop players can share a room (a WebSocket
+        // client can only reach a relay allocation made for WebSockets).
+        const string ConnectionType = "wss";
         const int MaxBatchBytes = 3000;         // fits a FixedString4096Bytes with room to spare
 
         sealed class Link
@@ -191,7 +193,11 @@ namespace Wasteland
             settings.WithRelayParameters(ref data);
             settings.WithFragmentationStageParameters(payloadCapacity: 16 * 1024);
             settings.WithReliableStageParameters(windowSize: 64);
-            driver = NetworkDriver.Create(settings);
+#if UNITY_WEBGL && !UNITY_EDITOR
+            driver = NetworkDriver.Create(settings);                                  // WebSockets are the only option in a browser
+#else
+            driver = NetworkDriver.Create(new WebSocketNetworkInterface(), settings);  // match the browser players
+#endif
             pipeline = driver.CreatePipeline(typeof(FragmentationPipelineStage), typeof(ReliableSequencedPipelineStage));
             if (driver.Bind(NetworkEndpoint.AnyIpv4) != 0) throw new Exception("couldn't bind to the relay");
             if (host)

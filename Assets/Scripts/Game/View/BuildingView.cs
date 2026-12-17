@@ -34,6 +34,7 @@ namespace Wasteland
         RunGunLabModel runGunLab;
         BallisticsLabModel ballisticsLab;
         NapalmWorksModel napalmWorks;
+        ImportedLabModel importedLab;   // a lab modelled in Blender (Fire, Gun, Nitrous)
         ResistancesLabModel resistancesLab;
         bool gateOpen;
         Vector3? gateTrack;
@@ -120,14 +121,17 @@ namespace Wasteland
                     lampPos = armored.LampPos;
                     break;
                 case "ballistics_lab":
+                    if (ImportedModel.Available("GunLab")) { importedLab = ImportedLabModel.GunLab(f, w, d, team); lampPos = importedLab.LampPos; break; }
                     ballisticsLab = BallisticsLabModel.Build(f, w, d, team);
                     lampPos = ballisticsLab.LampPos;
                     break;
                 case "napalm_works":
+                    if (ImportedModel.Available("FireLab")) { importedLab = ImportedLabModel.FireLab(f, w, d, team); lampPos = importedLab.LampPos; break; }
                     napalmWorks = NapalmWorksModel.Build(f, w, d, team);
                     lampPos = napalmWorks.LampPos;
                     break;
                 case "resistances_lab":
+                    if (ImportedModel.Available("DefenseLab")) { importedLab = ImportedLabModel.DefenseLab(f, w, d, team); lampPos = importedLab.LampPos; break; }
                     resistancesLab = ResistancesLabModel.Build(f, w, d, team);
                     lampPos = resistancesLab.LampPos;
                     break;
@@ -138,18 +142,28 @@ namespace Wasteland
                     lampPos = gatlingTower.LampPos;
                     break;
                 case "nitrous_plant":
+                    if (ImportedModel.Available("NitrousLab")) { importedLab = ImportedLabModel.NitrousLab(f, w, d, team); lampPos = importedLab.LampPos; break; }
                     nitrousPlant = NitrousPlantModel.Build(f, w, d, team);
                     lampPos = nitrousPlant.LampPos;
                     break;
                 case "runngun_lab":
+                    if (ImportedModel.Available("RunGunLab")) { importedLab = ImportedLabModel.RunGunLab(f, w, d, team); lampPos = importedLab.LampPos; break; }
                     runGunLab = RunGunLabModel.Build(f, w, d, team);
                     lampPos = runGunLab.LampPos;
                     break;
                 case "mechanic_depot":
+                    if (ImportedModel.Available("MechDepot")) { importedLab = ImportedLabModel.MechDepot(f, w, d, team); lampPos = importedLab.LampPos; break; }
                     mechanicDepot = MechanicDepotModel.Build(f, w, d, team);
                     lampPos = mechanicDepot.LampPos;
                     break;
                 case "repair_bay":
+                    if (ImportedModel.Available("RepairHub"))
+                    {
+                        importedLab = ImportedLabModel.RepairHub(f, w, d, team);
+                        lampPos = importedLab.LampPos;
+                        beamLocal = importedLab.BeamOrigin;
+                        break;
+                    }
                     // The beacon's emitter stays at BeamOrigin (w*0.35, 3.3, d*0.35), where EffectsView starts the beam.
                     repairBay = RepairBayModel.Build(f, w, d, team);
                     lampPos = repairBay.LampPos;
@@ -225,6 +239,7 @@ namespace Wasteland
             if (runGunLab != null) runGunLab.Tick(Time.deltaTime);
             if (ballisticsLab != null) ballisticsLab.Tick(Time.deltaTime);
             if (napalmWorks != null) napalmWorks.Tick(Time.deltaTime);
+            if (importedLab != null) importedLab.Tick(Time.deltaTime);
             if (resistancesLab != null) resistancesLab.Tick(Time.deltaTime);
             if (repairBay != null) repairBay.Tick(Time.deltaTime, Building.TargetId != 0);
             if (armored != null) armored.Tick(Time.deltaTime, Building.Queue.Count > 0 && Building.HeadPaid);
@@ -275,6 +290,7 @@ namespace Wasteland
         }
 
         /// <summary>Where a repair beam starts (the beacon), in world space.</summary>
-        public Vector3 BeamOrigin => transform.position + new Vector3((width - 0.4f) * 0.35f, 3.3f, (depth - 0.4f) * 0.35f);
+        public Vector3 BeamOrigin => transform.position + (beamLocal ?? new Vector3((width - 0.4f) * 0.35f, 3.3f, (depth - 0.4f) * 0.35f));
+        Vector3? beamLocal;   // a Blender model's emitter (the Repair Hub's spire tip), in the building's space
     }
 }

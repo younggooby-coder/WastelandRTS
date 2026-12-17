@@ -33,7 +33,7 @@ namespace Wasteland.Sim
             : "Flat wasteland around a ruined city.";
 
         /// <summary>Parses a saved or sent value; anything unknown is Ruins (older builds and replays).</summary>
-        public static MapType Parse(int value) => value == (int)MapType.Valleys ? MapType.Valleys : MapType.Ruins;
+        public static MapType Parse(int value) => value == (int)MapType.Valleys ? MapType.Valleys : value == (int)MapType.Mesas ? MapType.Mesas : MapType.Ruins;
     }
 
     /// <summary>A rectangle of blocked tiles on the map, plus how tall it should look.</summary>
@@ -339,8 +339,9 @@ namespace Wasteland.Sim
         public static readonly int[] BaseDepositAXY = { 14, 20 };
         public static readonly int[] BaseDepositBXY = { 21, 21 };
         public static readonly int[] BaseSulfurSiteXY = { 8, 19 };    // west of the refinery deposit
-        public static readonly int[] BaseSulfurSite2XY = { 20, 8 };   // the second one: south-east of the depository, past the second windmill's side
-        public static readonly int[] BaseRadioactiveXY = { 7, 8 };  // the open south-west corner of the base (clear of the second windmill)
+        public static readonly int[] BaseSulfurSite2XY = { 21, 26 };  // the second one: north of the refineries (the front of the base, south
+                                                                      // of the depository, stays open for building)
+        public static readonly int[] BaseRadioactiveXY = { 4, 11 };   // out to the west, beside the first windmill
 
         /// <summary>
         /// Builds a wasteland map: a ruined city in the middle, scattered ruins and wrecks, two clear start
